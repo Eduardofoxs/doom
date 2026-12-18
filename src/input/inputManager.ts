@@ -3,23 +3,40 @@ import { TouchControlsOverlay } from './touchControls';
 
 const STORAGE_KEY = 'phobos_breach_settings_v1';
 
+/**
+ * Unified Dual Input Controller (PC Desktop/Hybrid Laptop + Mobile Touch).
+ *
+ * Key guarantees for PC & Hybrid Touchscreen Laptops:
+ * 1. Never disables mouse/keyboard due to maxTouchPoints > 0 or 'ontouchstart' in window.
+ * 2. Only starts with touch UI visible on pure coarse/no-hover devices: (hover: none) and (pointer: coarse).
+ * 3. Automatically switches back to PC mode and hides touch overlays immediately if a real mouse click occurs.
+ * 4. Robust Pointer Lock on <canvas> click + automatic Right-Click / Mouse-Drag fallback if unlocked or rejected.
+ */
 export class InputManager {
   private readonly canvas: HTMLCanvasElement;
+  private readonly container: HTMLElement;
   private readonly touchOverlay: TouchControlsOverlay;
 
   private readonly keysDown = new Set<string>();
   private mode: DeviceInputMode;
   private pointerLocked = false;
+  private pointerLockRejected = false;
 
-  // Mouse & keyboard transient accumulators
+  // Mouse rotation & fallback drag tracking
   private mouseDeltaX = 0;
+  private lastClientX = 0;
+  private isRightMouseDragging = false;
+  private isLeftMouseDown = false;
+  private leftDragAccumPx = 0;
+
+  // Weapon & action triggers
   private mouseFireHeld = false;
   private fireQueued = false;
   private interactQueued = false;
   private weaponCycleDelta = 0;
   private weaponSlotSelect: number | null = null;
 
-  // Exponential smoothing for silky-smooth mobile camera touch rotation
+  // Smooth exponential touch look filter
   private smoothedTouchLookRad = 0;
 
   private settings: ControlSettings;
@@ -27,21 +44,19 @@ export class InputManager {
 
   constructor(canvas: HTMLCanvasElement, uiContainer: HTMLElement) {
     this.canvas = canvas;
+    this.container = uiContainer;
     this.settings = this.loadSettings();
 
-    const isLikelyTouch =
-      'ontouchstart' in window ||
-      navigator.maxTouchPoints > 0 ||
-      window.matchMedia('(pointer: coarse)').matches;
-
-    this.mode = isLikelyTouch ? 'touch' : 'pc';
+    // True mobile/tablet check ONLY: Windows touchscreen laptops still have (hover: hover) & (pointer: fine)!
+    const isPureMobileTouch = window.matchMedia('(hover: none) and (pointer: coarse)').matches;
+    this.mode = isPureMobileTouch ? 'touch' : 'pc';
 
     this.touchOverlay = new TouchControlsOverlay(uiContainer, () => {
       this.setMode('touch');
     });
     this.touchOverlay.setVisible(this.mode === 'touch');
 
-    this.bindDesktopEvents();
+    this.bindDesktopAndHybridEvents();
   }
 
   getMode(): DeviceInputMode {
@@ -49,7 +64,7 @@ export class InputManager {
   }
 
   isPointerLocked(): boolean {
-    return this.pointerLocked;
+    return document.pointerLockElement === this.canvas;
   }
 
   getSettings(): ControlSettings {
@@ -65,16 +80,28 @@ export class InputManager {
     this.modeListeners.push(cb);
   }
 
+  /** Safely requests Pointer Lock on <canvas>, handling promise rejections silently */
   requestPointerLock(): void {
-    if (this.mode === 'touch') return;
-    if (document.pointerLockElement !== this.canvas) {
-      this.canvas.requestPointerLock?.();
+    if (document.pointerLockElement === this.canvas) return;
+    try {
+      const maybePromise = this.canvas.requestPointerLock?.() as unknown as
+        | Promise<void>
+        | undefined;
+      if (maybePromise && typeof maybePromise.catch === 'function') {
+        maybePromise.catch(() => {
+          this.pointerLockRejected = true;
+        });
+      }
+    } catch {
+      this.pointerLockRejected = true;
     }
   }
 
   /** Polls and resets per-frame deltas into an immutable InputSnapshot */
   poll(dt: number): InputSnapshot {
-    // 1. Keyboard movement vector
+    this.pointerLocked = document.pointerLockElement === this.canvas;
+
+    // 1. Keyboard movement vector (WASD + Up/Down Arrows)
     let kbForward = 0;
     let kbStrafe = 0;
     if (this.keysDown.has('KeyW') || this.keysDown.has('ArrowUp')) kbForward += 1;
@@ -82,7 +109,6 @@ export class InputManager {
     if (this.keysDown.has('KeyD')) kbStrafe += 1;
     if (this.keysDown.has('KeyA')) kbStrafe -= 1;
 
-    // Normalize keyboard diagonal vector so diagonal movement isn't faster
     const kbMag = Math.hypot(kbForward, kbStrafe);
     if (kbMag > 1) {
       kbForward /= kbMag;
@@ -91,12 +117,12 @@ export class InputManager {
 
     // Keyboard arrow-key backup yaw rotation
     let kbTurnRad = 0;
-    const arrowTurnSpeed = 2.45; // rad/s
+    const arrowTurnSpeed = 2.5; // rad/s
     if (this.keysDown.has('ArrowRight')) kbTurnRad += arrowTurnSpeed * dt;
     if (this.keysDown.has('ArrowLeft')) kbTurnRad -= arrowTurnSpeed * dt;
 
-    // 2. Mouse yaw rotation (Pointer Lock)
-    const mouseRadPerPx = 0.0024 * this.settings.mouseSensitivity;
+    // 2. Mouse yaw rotation (Pointer Lock OR Right-Click/Drag Fallback)
+    const mouseRadPerPx = 0.0025 * this.settings.mouseSensitivity;
     const mouseTurnRad = this.mouseDeltaX * mouseRadPerPx;
     this.mouseDeltaX = 0;
 
@@ -105,7 +131,6 @@ export class InputManager {
     const touchRadPerPx = 0.0052 * this.settings.touchSensitivity;
     const targetTouchRad = touch.lookDeltaPx * touchRadPerPx;
 
-    // Frame-rate independent low-latency smoothing for touch camera drag
     const blend = Math.min(1, dt * 42);
     this.smoothedTouchLookRad += (targetTouchRad - this.smoothedTouchLookRad) * blend;
     if (Math.abs(this.smoothedTouchLookRad) < 0.00001) {
@@ -122,16 +147,17 @@ export class InputManager {
     }
 
     const kbSprint = this.keysDown.has('ShiftLeft') || this.keysDown.has('ShiftRight');
+    const kbFireHeld = this.keysDown.has('KeyF') || this.keysDown.has('Space');
 
     const snapshot: InputSnapshot = {
       moveForward,
       moveStrafe,
       lookDeltaX: mouseTurnRad + kbTurnRad + this.smoothedTouchLookRad,
       sprint: kbSprint || touch.sprint,
-      fireHeld: this.mouseFireHeld || touch.fireHeld,
+      fireHeld: this.mouseFireHeld || kbFireHeld || touch.fireHeld,
       fireJustPressed: this.fireQueued || touch.fireJustPressed,
       interactJustPressed: this.interactQueued || touch.interactJustPressed,
-      weaponCycleDelta: this.weaponCycleDelta + (touch.weaponCycleJustPressed ? 1 : 0),
+      weaponCycleDelta: this.weaponCycleDelta + touch.weaponCycleDelta,
       weaponSlotSelect: this.weaponSlotSelect
     };
 
@@ -144,6 +170,13 @@ export class InputManager {
     return snapshot;
   }
 
+  /** Programmatically selects a weapon slot (e.g. clicking HUD weapon bar) */
+  selectWeaponSlot(slot: number): void {
+    if (slot >= 1 && slot <= 6) {
+      this.weaponSlotSelect = slot;
+    }
+  }
+
   private setMode(newMode: DeviceInputMode): void {
     if (this.mode === newMode) return;
     this.mode = newMode;
@@ -152,55 +185,150 @@ export class InputManager {
   }
 
   private notifyListeners(): void {
+    const locked = document.pointerLockElement === this.canvas;
     for (const cb of this.modeListeners) {
-      cb(this.mode, this.pointerLocked);
+      cb(this.mode, locked);
     }
   }
 
-  private bindDesktopEvents(): void {
-    // Clicking the canvas on PC locks pointer
+  private isUiInteractiveElement(target: EventTarget | null): boolean {
+    if (!(target instanceof HTMLElement)) return false;
+    return Boolean(
+      target.closest('.pb-settings') ||
+        target.closest('.pb-gear-btn') ||
+        target.closest('.pb-slot-btn')
+    );
+  }
+
+  private bindDesktopAndHybridEvents(): void {
+    // Prevent right-click context menu on canvas/container so Right-Click fallback rotation is seamless
+    this.container.addEventListener('contextmenu', (e) => {
+      if (!this.isUiInteractiveElement(e.target)) {
+        e.preventDefault();
+      }
+    });
+
+    // Hybrid laptop support: any real mouse pointerdown hides touch controls & restores PC mode immediately
+    document.addEventListener(
+      'pointerdown',
+      (e) => {
+        if (e.pointerType === 'mouse' && this.mode === 'touch') {
+          this.setMode('pc');
+          if (!this.isUiInteractiveElement(e.target)) {
+            this.requestPointerLock();
+          }
+        }
+      },
+      { capture: true }
+    );
+
+    // Primary Canvas Mouse Handling (Pointer Lock + Fire + Drag Fallback)
     this.canvas.addEventListener('mousedown', (e) => {
-      if (this.mode === 'touch') return;
-      if (!this.pointerLocked) {
-        this.requestPointerLock();
+      // Ensure PC mode whenever mouse clicks canvas
+      if (this.mode !== 'pc') {
+        this.setMode('pc');
+      }
+
+      this.lastClientX = e.clientX;
+      const locked = document.pointerLockElement === this.canvas;
+
+      if (e.button === 2) {
+        // Right mouse button: always enables smooth drag-to-turn fallback when unlocked
+        this.isRightMouseDragging = true;
         return;
       }
+
       if (e.button === 0) {
+        this.isLeftMouseDown = true;
+        this.leftDragAccumPx = 0;
+
+        if (!locked) {
+          // First left click on canvas captures mouse pointer lock
+          this.requestPointerLock();
+          // If pointer lock was previously rejected by browser/iframe, allow immediate firing in fallback mode
+          if (this.pointerLockRejected) {
+            this.mouseFireHeld = true;
+            this.fireQueued = true;
+          }
+          return;
+        }
+
+        // Pointer Lock is active -> Left Click fires (single & continuous hold)!
         this.mouseFireHeld = true;
         this.fireQueued = true;
       }
     });
 
-    window.addEventListener('mouseup', (e) => {
+    document.addEventListener('mouseup', (e) => {
       if (e.button === 0) {
+        this.isLeftMouseDown = false;
         this.mouseFireHeld = false;
+      } else if (e.button === 2) {
+        this.isRightMouseDragging = false;
       }
+    });
+
+    // Listen on document (not just canvas) for pointer-locked movementX AND unlocked drag fallback
+    document.addEventListener('mousemove', (e) => {
+      const locked = document.pointerLockElement === this.canvas;
+
+      if (locked) {
+        if (Math.abs(e.movementX) < 600) {
+          this.mouseDeltaX += e.movementX;
+        }
+        this.lastClientX = e.clientX;
+        return;
+      }
+
+      // Automatic Fallback when Pointer Lock is inactive or rejected:
+      // Rotate camera while holding Right-Click OR dragging Left-Click
+      const rightHeld = this.isRightMouseDragging || (e.buttons & 2) !== 0;
+      const leftHeld = this.isLeftMouseDown && (e.buttons & 1) !== 0;
+
+      if (rightHeld || leftHeld) {
+        const rawDx =
+          typeof e.movementX === 'number' && e.movementX !== 0
+            ? e.movementX
+            : e.clientX - this.lastClientX;
+
+        if (leftHeld) {
+          this.leftDragAccumPx += Math.abs(rawDx);
+        }
+
+        if (rightHeld || this.leftDragAccumPx > 3) {
+          if (Math.abs(rawDx) < 600) {
+            this.mouseDeltaX += rawDx;
+          }
+        }
+      }
+
+      this.lastClientX = e.clientX;
     });
 
     document.addEventListener('pointerlockchange', () => {
       this.pointerLocked = document.pointerLockElement === this.canvas;
-      if (this.pointerLocked && this.mode === 'touch') {
-        // Hybrid touchscreen laptop switched to mouse/keyboard pointer lock
-        this.setMode('pc');
-      }
-      if (!this.pointerLocked) {
+      if (this.pointerLocked) {
+        this.pointerLockRejected = false;
+        if (this.mode !== 'pc') {
+          this.setMode('pc');
+        }
+      } else {
         this.mouseFireHeld = false;
       }
       this.notifyListeners();
     });
 
-    window.addEventListener('mousemove', (e) => {
-      if (!this.pointerLocked) return;
-      // Guard against rare browser pointer-lock spike anomalies
-      if (Math.abs(e.movementX) < 350) {
-        this.mouseDeltaX += e.movementX;
-      }
+    document.addEventListener('pointerlockerror', () => {
+      this.pointerLockRejected = true;
+      this.pointerLocked = false;
+      this.notifyListeners();
     });
 
+    // Mouse wheel switches weapons on PC (works both locked and unlocked over game view)
     window.addEventListener(
       'wheel',
       (e) => {
-        if (!this.pointerLocked) return;
+        if (this.isUiInteractiveElement(e.target)) return;
         e.preventDefault();
         if (e.deltaY > 0) this.weaponCycleDelta += 1;
         else if (e.deltaY < 0) this.weaponCycleDelta -= 1;
@@ -208,25 +336,42 @@ export class InputManager {
       { passive: false }
     );
 
+    // Keyboard controls
     window.addEventListener('keydown', (e) => {
-      // Prevent browser scrolling on Space / Arrows
       if (['Space', 'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight'].includes(e.code)) {
         e.preventDefault();
       }
 
       if (!e.repeat) {
-        if (e.code === 'KeyE' || e.code === 'Space') {
-          this.interactQueued = true;
-        } else if (e.code === 'KeyQ') {
-          this.weaponCycleDelta += 1;
-        } else if (e.code === 'Digit1') {
-          this.weaponSlotSelect = 1;
-        } else if (e.code === 'Digit2') {
-          this.weaponSlotSelect = 2;
-        } else if (e.code === 'Digit3') {
-          this.weaponSlotSelect = 3;
-        } else if (e.code === 'Digit4') {
-          this.weaponSlotSelect = 4;
+        switch (e.code) {
+          case 'KeyE':
+            this.interactQueued = true;
+            break;
+          case 'KeyF':
+          case 'Space':
+            this.fireQueued = true;
+            break;
+          case 'KeyQ':
+            this.weaponCycleDelta += 1;
+            break;
+          case 'Digit1':
+            this.weaponSlotSelect = 1;
+            break;
+          case 'Digit2':
+            this.weaponSlotSelect = 2;
+            break;
+          case 'Digit3':
+            this.weaponSlotSelect = 3;
+            break;
+          case 'Digit4':
+            this.weaponSlotSelect = 4;
+            break;
+          case 'Digit5':
+            this.weaponSlotSelect = 5;
+            break;
+          case 'Digit6':
+            this.weaponSlotSelect = 6;
+            break;
         }
       }
 
@@ -240,6 +385,8 @@ export class InputManager {
     window.addEventListener('blur', () => {
       this.keysDown.clear();
       this.mouseFireHeld = false;
+      this.isLeftMouseDown = false;
+      this.isRightMouseDragging = false;
     });
   }
 

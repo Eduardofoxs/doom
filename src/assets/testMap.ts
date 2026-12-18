@@ -1,27 +1,8 @@
-import { LevelMap, TextureId } from '../types';
+import { LevelMap, MapBarrelSpawn, MapPickupSpawn, TextureId } from '../types';
 
 /**
- * Builds the 32x32 "UAC PHOBOS ANOMALY - SECTOR B4" test map.
- * Showcases all 8+ procedural materials, interactive blast doors, glowing terminals,
- * see-through metal grates, toxic acid canals, open-air Martian skybox courtyard,
- * and a volcanic/infernal breach cavern with molten lava rivers.
- *
- * Legend for wall blueprint (32x32):
- * '#' = TECH_WALL (Industrial metal panels)
- * 'P' = TECH_PIPES (Industrial pipes bulkhead)
- * 'T' = TERMINAL_WALL (Glowing CRT computer console)
- * 'D' = ARMORED_DOOR (Interactive sliding blast door)
- * 'F' = DOOR_FRAME (Door jambs)
- * 'G' = GRATE_WALL (See-through metal bars/grate)
- * 'B' = HELL_BRICK (Infernal blood-stained brick)
- * 'V' = VOLCANIC_ROCK (Craggy basaltic volcanic rock)
- * '.' = Open walkable space (indoor tech floor)
- * ',' = Metal grate walkway (indoor)
- * '~' = Animated Acid trench (walkable hazard floor, open above)
- * 'o' = Open-air Martian courtyard (SKYBOX ceiling, stone floor)
- * 'c' = Open-air volcanic cavern (SKYBOX fissure, volcanic floor)
- * 'h' = Hell shrine interior (Hell brick ceiling/floor)
- * '^' = Animated Molten Lava pool/river (open sky or cavern)
+ * Builds the 32x32 "UAC PHOBOS ANOMALY - SECTOR B4" test map, populated with
+ * all 6 weapons, ammo caches, medkits, armor vests, and chain-reaction barrel clusters.
  */
 const WALL_BLUEPRINT: string[] = [
   //01234567890123456789012345678901
@@ -59,10 +40,112 @@ const WALL_BLUEPRINT: string[] = [
   '################################'  // 31
 ];
 
+const TEST_MAP_PICKUPS: MapPickupSpawn[] = [
+  // --- UAC Command Hub (Immediate Arsenal & Pickups right around Spawn 6.5, 5.5) ---
+  { x: 9.2, y: 5.5, kind: 'weapon_shotgun' }, // Directly ahead of player at spawn!
+  { x: 8.2, y: 4.3, kind: 'ammo_shells' },
+  { x: 2.3, y: 2.2, kind: 'weapon_chaingun' }, // NW weapon rack
+  { x: 3.6, y: 2.2, kind: 'ammo_bullets' },
+  { x: 10.6, y: 2.2, kind: 'weapon_plasma' }, // NE weapon rack
+  { x: 9.2, y: 2.2, kind: 'ammo_cells' },
+  { x: 2.2, y: 4.8, kind: 'medkit_small' }, // West medical station (+25 HP)
+  { x: 2.2, y: 6.8, kind: 'armor_light' }, // SW armor rack (+50 Armor)
+  { x: 5.4, y: 7.3, kind: 'ammo_bullets' },
+  { x: 10.5, y: 7.3, kind: 'weapon_bfg' }, // SE experimental weapon pod (BFG-X)
+  { x: 9.2, y: 7.3, kind: 'ammo_cells' },
+
+  // --- Toxic Processing Wing (Behind Grate Window) ---
+  { x: 15.5, y: 1.7, kind: 'weapon_chaingun' },
+  { x: 17.6, y: 2.4, kind: 'ammo_bullets' },
+  { x: 13.7, y: 6.6, kind: 'medkit_small' },
+  { x: 17.6, y: 7.2, kind: 'ammo_shells' },
+
+  // --- Phobos Open-Air Courtyard (Skybox Sector) ---
+  { x: 7.5, y: 13.5, kind: 'weapon_plasma' },
+  { x: 6.2, y: 13.5, kind: 'ammo_cells' },
+  { x: 8.8, y: 13.5, kind: 'ammo_shells' },
+  { x: 7.5, y: 20.4, kind: 'weapon_bfg' }, // BFG-X overlooking courtyard barrel field!
+  { x: 9.4, y: 20.4, kind: 'ammo_cells' },
+  { x: 11.8, y: 21.5, kind: 'armor_heavy' }, // Mega-Armor (+100)
+  { x: 2.4, y: 22.5, kind: 'medkit_large' }, // Large Medkit (+50)
+  { x: 6.0, y: 11.5, kind: 'ammo_bullets' },
+  { x: 12.5, y: 12.5, kind: 'medkit_small' },
+
+  // --- Radioactive Waste Vault (South-West) ---
+  { x: 2.4, y: 27.6, kind: 'ammo_shells' },
+  { x: 12.2, y: 27.6, kind: 'medkit_large' },
+  { x: 7.5, y: 27.5, kind: 'ammo_cells' },
+
+  // --- Central Containment Corridor ---
+  { x: 15.8, y: 11.5, kind: 'ammo_bullets' },
+  { x: 15.8, y: 25.5, kind: 'armor_light' },
+
+  // --- Volcanic Breach & Infernal Hell Sanctum (East Wing) ---
+  { x: 25.5, y: 2.5, kind: 'weapon_bfg' },
+  { x: 23.5, y: 2.5, kind: 'ammo_cells' },
+  { x: 27.5, y: 2.5, kind: 'ammo_cells' },
+  { x: 25.5, y: 6.8, kind: 'armor_heavy' },
+  { x: 23.5, y: 11.7, kind: 'medkit_large' },
+  { x: 23.5, y: 15.6, kind: 'ammo_cells' },
+  { x: 21.5, y: 27.2, kind: 'ammo_shells' },
+  { x: 25.5, y: 27.2, kind: 'medkit_small' }
+];
+
+const TEST_MAP_BARRELS: MapBarrelSpawn[] = [
+  // Command Hub pair near East Grate Window
+  { x: 11.1, y: 3.6 },
+  { x: 11.1, y: 6.4 },
+
+  // Chain-reaction row behind the See-Through Steel Grate in Toxic Processing Canal!
+  // Shoot through the grate from the Spawn Room to detonate all 5 across the acid trench!
+  { x: 13.9, y: 3.4 },
+  { x: 13.9, y: 4.5 },
+  { x: 13.9, y: 5.6 },
+  { x: 17.2, y: 3.8 },
+  { x: 17.2, y: 5.2 },
+
+  // Phobos Open-Air Courtyard massive 7-barrel chain-reaction arc!
+  { x: 4.4, y: 18.4 },
+  { x: 5.9, y: 18.3 },
+  { x: 7.5, y: 18.2 },
+  { x: 9.1, y: 18.3 },
+  { x: 10.6, y: 18.5 },
+  { x: 10.8, y: 20.0 },
+  { x: 12.2, y: 23.2 },
+
+  // Radioactive Waste Vault barrels flanking acid pit
+  { x: 3.6, y: 28.2 },
+  { x: 3.6, y: 29.3 },
+  { x: 11.4, y: 28.2 },
+  { x: 11.4, y: 29.3 },
+
+  // Main Containment Corridor hazards
+  { x: 15.6, y: 15.5 },
+  { x: 16.4, y: 16.7 },
+
+  // North Volcanic Cavern lava-bridge cluster
+  { x: 22.2, y: 3.4 },
+  { x: 25.5, y: 4.5 },
+  { x: 28.4, y: 3.4 },
+  { x: 28.4, y: 4.9 },
+
+  // Hell Brick Sanctum ceremonial explosive cluster
+  { x: 20.4, y: 13.4 },
+  { x: 20.4, y: 14.9 },
+  { x: 25.6, y: 13.4 },
+  { x: 25.6, y: 14.9 },
+
+  // South Volcanic Gorge row
+  { x: 21.5, y: 18.6 },
+  { x: 23.0, y: 18.6 },
+  { x: 24.5, y: 18.6 },
+  { x: 23.5, y: 25.5 }
+];
+
 export function createPhobosTestMap(): LevelMap {
   const width = 32;
   const height = 32;
-  const widthShift = 5; // 2^5 = 32
+  const widthShift = 5;
   const size = width * height;
 
   const wallGrid = new Uint8Array(size);
@@ -72,7 +155,7 @@ export function createPhobosTestMap(): LevelMap {
 
   let spawnX = 6.5;
   let spawnY = 5.5;
-  const spawnAngle = 0.0; // Facing East towards grate window & corridor
+  const spawnAngle = 0.0; // Facing East towards Shotgun, barrels & grate window
 
   for (let y = 0; y < height; y++) {
     const row = WALL_BLUEPRINT[y];
@@ -80,7 +163,6 @@ export function createPhobosTestMap(): LevelMap {
       const ch = row[x] ?? '#';
       const idx = (y << widthShift) + x;
 
-      // Defaults: indoor UAC metal base
       let wall = TextureId.NONE;
       let floor = TextureId.FLOOR_METAL;
       let ceil = TextureId.CEIL_TECH;
@@ -144,32 +226,30 @@ export function createPhobosTestMap(): LevelMap {
         case '~':
           floor = TextureId.ACID;
           ceil = TextureId.CEIL_TECH;
-          light = 29; // Acid illuminates nearby chamber
+          light = 29;
           break;
         case 'o':
-          // Open-air Phobos Courtyard: SKYBOX overhead!
           floor = TextureId.FLOOR_STONE;
           ceil = TextureId.NONE;
           light = 30;
           break;
         case 'c':
-          // Open-air Volcanic Breach fissure: SKYBOX overhead!
           floor = TextureId.FLOOR_STONE;
           ceil = TextureId.NONE;
           light = 23;
           break;
         case 'h':
-          // Infernal Hell Brick Sanctum
           floor = TextureId.FLOOR_STONE;
           ceil = TextureId.HELL_BRICK;
           light = 19;
           break;
         case '^':
-          // Molten Lava Pool / River
           floor = TextureId.LAVA;
-          // Keep indoor ceiling inside the Hell Sanctum, open sky elsewhere
-          ceil = x >= 18 && x <= 26 && y >= 11 && y <= 16 ? TextureId.HELL_BRICK : TextureId.NONE;
-          light = 31; // Lava glows intensely
+          ceil =
+            x >= 18 && x <= 26 && y >= 11 && y <= 16
+              ? TextureId.HELL_BRICK
+              : TextureId.NONE;
+          light = 31;
           break;
         default:
           wall = TextureId.TECH_WALL;
@@ -194,11 +274,12 @@ export function createPhobosTestMap(): LevelMap {
     lightGrid,
     spawnX,
     spawnY,
-    spawnAngle
+    spawnAngle,
+    pickups: TEST_MAP_PICKUPS,
+    barrels: TEST_MAP_BARRELS
   };
 }
 
-/** Returns atmospheric HUD zone name for player coordinates */
 export function getZoneNameAt(x: number, y: number): string {
   if (x < 13 && y < 9) return 'CENTRO DE MANDO UAC';
   if (x >= 13 && x < 19 && y < 9) return 'CANAL DE PROCESAMIENTO TÓXICO';

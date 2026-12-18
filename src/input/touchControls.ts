@@ -1,7 +1,8 @@
 /**
  * PHOBOS BREACH - Responsive Multi-Touch Mobile Controls
  * Supports simultaneous Left Virtual Joystick + Right Camera Drag + Ergonomic Action Buttons
- * in both Landscape and Portrait mobile orientations.
+ * (Fire hold + drag-aim, Prev/Next Weapon, Interact, Sprint) in Landscape and Portrait.
+ * Strictly pointer-events: none on containers; hidden when using mouse on PC / hybrid laptops.
  */
 
 export interface TouchOutput {
@@ -12,7 +13,7 @@ export interface TouchOutput {
   fireHeld: boolean;
   fireJustPressed: boolean;
   interactJustPressed: boolean;
-  weaponCycleJustPressed: boolean;
+  weaponCycleDelta: number;
 }
 
 export class TouchControlsOverlay {
@@ -23,7 +24,8 @@ export class TouchControlsOverlay {
   private readonly lookZone: HTMLDivElement;
   private readonly fireBtn: HTMLButtonElement;
   private readonly useBtn: HTMLButtonElement;
-  private readonly weaponBtn: HTMLButtonElement;
+  private readonly prevWeaponBtn: HTMLButtonElement;
+  private readonly nextWeaponBtn: HTMLButtonElement;
   private readonly sprintBtn: HTMLButtonElement;
 
   private visible = false;
@@ -50,12 +52,12 @@ export class TouchControlsOverlay {
   private fireHeld = false;
   private fireQueued = false;
   private interactQueued = false;
-  private weaponQueued = false;
+  private weaponDeltaQueued = 0;
 
-  private readonly onFirstTouchCallback?: () => void;
+  private readonly onRealTouchCallback?: () => void;
 
-  constructor(container: HTMLElement, onFirstTouch?: () => void) {
-    this.onFirstTouchCallback = onFirstTouch;
+  constructor(container: HTMLElement, onRealTouch?: () => void) {
+    this.onRealTouchCallback = onRealTouch;
     this.injectStyles();
 
     this.root = document.createElement('div');
@@ -91,17 +93,28 @@ export class TouchControlsOverlay {
     this.useBtn.className = 'pb-btn pb-btn-use';
     this.useBtn.innerHTML = '<span class="pb-btn-icon">⚡</span><span class="pb-btn-lbl">USAR</span>';
 
-    this.weaponBtn = document.createElement('button');
-    this.weaponBtn.type = 'button';
-    this.weaponBtn.className = 'pb-btn pb-btn-wpn';
-    this.weaponBtn.innerHTML = '<span class="pb-btn-icon">⇄</span><span class="pb-btn-lbl">ARMA</span>';
+    this.prevWeaponBtn = document.createElement('button');
+    this.prevWeaponBtn.type = 'button';
+    this.prevWeaponBtn.className = 'pb-btn pb-btn-wpn pb-btn-wpn-prev';
+    this.prevWeaponBtn.innerHTML = '<span class="pb-btn-icon">◀</span><span class="pb-btn-lbl">ANT</span>';
+
+    this.nextWeaponBtn = document.createElement('button');
+    this.nextWeaponBtn.type = 'button';
+    this.nextWeaponBtn.className = 'pb-btn pb-btn-wpn pb-btn-wpn-next';
+    this.nextWeaponBtn.innerHTML = '<span class="pb-btn-icon">▶</span><span class="pb-btn-lbl">SIG</span>';
 
     this.sprintBtn = document.createElement('button');
     this.sprintBtn.type = 'button';
     this.sprintBtn.className = 'pb-btn pb-btn-run';
     this.sprintBtn.innerHTML = '<span class="pb-btn-lbl">RUN</span>';
 
-    btnCluster.append(this.useBtn, this.weaponBtn, this.sprintBtn, this.fireBtn);
+    btnCluster.append(
+      this.useBtn,
+      this.prevWeaponBtn,
+      this.nextWeaponBtn,
+      this.sprintBtn,
+      this.fireBtn
+    );
     this.root.append(this.joyZone, this.lookZone, btnCluster);
     container.appendChild(this.root);
 
@@ -130,13 +143,13 @@ export class TouchControlsOverlay {
       fireHeld: this.fireHeld,
       fireJustPressed: this.fireQueued,
       interactJustPressed: this.interactQueued,
-      weaponCycleJustPressed: this.weaponQueued
+      weaponCycleDelta: this.weaponDeltaQueued
     };
 
     this.accumulatedLookPx = 0;
     this.fireQueued = false;
     this.interactQueued = false;
-    this.weaponQueued = false;
+    this.weaponDeltaQueued = 0;
     return out;
   }
 
@@ -157,26 +170,25 @@ export class TouchControlsOverlay {
   }
 
   private bindEvents(): void {
-    // Global touch listener to auto-enable touch HUD immediately upon any finger contact
+    // Only show touch controls when an actual physical touchstart occurs
     window.addEventListener(
       'touchstart',
-      () => {
-        if (!this.visible) {
+      (e) => {
+        if (e.touches.length > 0 && !this.visible) {
           this.setVisible(true);
-          this.onFirstTouchCallback?.();
+          this.onRealTouchCallback?.();
         }
       },
       { passive: true }
     );
 
-    // Block context menu on long-press mobile buttons
     this.root.addEventListener('contextmenu', (e) => e.preventDefault());
 
     // 1. Virtual Joystick handlers
     this.joyZone.addEventListener(
       'touchstart',
       (e) => {
-        e.preventDefault();
+        if (e.cancelable) e.preventDefault();
         if (this.joyTouchId !== null) return;
         const t = e.changedTouches[0];
         if (!t) return;
@@ -185,7 +197,6 @@ export class TouchControlsOverlay {
         const rect = this.joyZone.getBoundingClientRect();
         this.joyRadius = Math.max(44, Math.min(64, rect.width * 0.18));
 
-        // Clamp floating joystick anchor comfortably inside zone bounds
         const pad = this.joyRadius + 14;
         this.joyOriginX = Math.max(pad, Math.min(rect.width - pad, t.clientX - rect.left));
         this.joyOriginY = Math.max(pad, Math.min(rect.height - pad, t.clientY - rect.top));
@@ -202,7 +213,7 @@ export class TouchControlsOverlay {
     this.joyZone.addEventListener(
       'touchmove',
       (e) => {
-        e.preventDefault();
+        if (e.cancelable) e.preventDefault();
         if (this.joyTouchId === null) return;
         for (let i = 0; i < e.changedTouches.length; i++) {
           const t = e.changedTouches[i];
@@ -220,7 +231,7 @@ export class TouchControlsOverlay {
       if (this.joyTouchId === null) return;
       for (let i = 0; i < e.changedTouches.length; i++) {
         if (e.changedTouches[i].identifier === this.joyTouchId) {
-          e.preventDefault();
+          if (e.cancelable) e.preventDefault();
           this.joyTouchId = null;
           this.moveForward = 0;
           this.moveStrafe = 0;
@@ -241,7 +252,7 @@ export class TouchControlsOverlay {
     this.lookZone.addEventListener(
       'touchstart',
       (e) => {
-        e.preventDefault();
+        if (e.cancelable) e.preventDefault();
         if (this.lookTouchId !== null) return;
         const t = e.changedTouches[0];
         if (!t) return;
@@ -254,7 +265,7 @@ export class TouchControlsOverlay {
     this.lookZone.addEventListener(
       'touchmove',
       (e) => {
-        e.preventDefault();
+        if (e.cancelable) e.preventDefault();
         if (this.lookTouchId === null) return;
         for (let i = 0; i < e.changedTouches.length; i++) {
           const t = e.changedTouches[i];
@@ -273,7 +284,7 @@ export class TouchControlsOverlay {
       if (this.lookTouchId === null) return;
       for (let i = 0; i < e.changedTouches.length; i++) {
         if (e.changedTouches[i].identifier === this.lookTouchId) {
-          e.preventDefault();
+          if (e.cancelable) e.preventDefault();
           this.lookTouchId = null;
           break;
         }
@@ -282,11 +293,11 @@ export class TouchControlsOverlay {
     this.lookZone.addEventListener('touchend', endLook, { passive: false });
     this.lookZone.addEventListener('touchcancel', endLook, { passive: false });
 
-    // 3. FIRE Button (supports drag-aiming while holding fire!)
+    // 3. FIRE Button (supports continuous hold + drag-aiming while firing!)
     this.fireBtn.addEventListener(
       'touchstart',
       (e) => {
-        e.preventDefault();
+        if (e.cancelable) e.preventDefault();
         e.stopPropagation();
         const t = e.changedTouches[0];
         if (!t) return;
@@ -302,7 +313,7 @@ export class TouchControlsOverlay {
     this.fireBtn.addEventListener(
       'touchmove',
       (e) => {
-        e.preventDefault();
+        if (e.cancelable) e.preventDefault();
         e.stopPropagation();
         if (this.fireTouchId === null) return;
         for (let i = 0; i < e.changedTouches.length; i++) {
@@ -322,7 +333,7 @@ export class TouchControlsOverlay {
       if (this.fireTouchId === null) return;
       for (let i = 0; i < e.changedTouches.length; i++) {
         if (e.changedTouches[i].identifier === this.fireTouchId) {
-          e.preventDefault();
+          if (e.cancelable) e.preventDefault();
           e.stopPropagation();
           this.fireTouchId = null;
           this.fireHeld = false;
@@ -339,9 +350,12 @@ export class TouchControlsOverlay {
       this.interactQueued = true;
     });
 
-    // 5. WEAPON Switch Button
-    this.bindTapButton(this.weaponBtn, () => {
-      this.weaponQueued = true;
+    // 5. PREV / NEXT WEAPON Buttons
+    this.bindTapButton(this.prevWeaponBtn, () => {
+      this.weaponDeltaQueued -= 1;
+    });
+    this.bindTapButton(this.nextWeaponBtn, () => {
+      this.weaponDeltaQueued += 1;
     });
 
     // 6. SPRINT Toggle Button
@@ -355,7 +369,7 @@ export class TouchControlsOverlay {
     btn.addEventListener(
       'touchstart',
       (e) => {
-        e.preventDefault();
+        if (e.cancelable) e.preventDefault();
         e.stopPropagation();
         btn.classList.add('pb-pressed');
         onTrigger();
@@ -363,7 +377,7 @@ export class TouchControlsOverlay {
       { passive: false }
     );
     const release = (e: TouchEvent): void => {
-      e.preventDefault();
+      if (e.cancelable) e.preventDefault();
       e.stopPropagation();
       btn.classList.remove('pb-pressed');
     };
@@ -398,7 +412,6 @@ export class TouchControlsOverlay {
     this.moveStrafe = Math.cos(angle) * rescaled;
     this.moveForward = -Math.sin(angle) * rescaled;
 
-    // Push stick past 90% deflection for automatic sprint
     this.autoSprintFromStick = norm > 0.9;
     this.joyBase.classList.toggle('pb-sprint', this.autoSprintFromStick);
   }
@@ -417,13 +430,14 @@ export class TouchControlsOverlay {
       }
       .pb-hidden {
         display: none !important;
+        pointer-events: none !important;
       }
       .pb-joy-zone {
         position: absolute;
         left: 0;
         bottom: 0;
         top: 52px;
-        width: 48%;
+        width: 46%;
         pointer-events: auto;
         touch-action: none;
       }
@@ -432,14 +446,14 @@ export class TouchControlsOverlay {
         right: 0;
         bottom: 0;
         top: 52px;
-        width: 52%;
+        width: 54%;
         pointer-events: auto;
         touch-action: none;
       }
       .pb-joy-base {
         position: absolute;
         left: calc(env(safe-area-inset-left, 0px) + 78px);
-        bottom: calc(env(safe-area-inset-bottom, 0px) + 78px);
+        bottom: calc(env(safe-area-inset-bottom, 0px) + 84px);
         width: 112px;
         height: 112px;
         transform: translate(-50%, -50%);
@@ -467,13 +481,14 @@ export class TouchControlsOverlay {
         border-radius: 50%;
         background: radial-gradient(circle at 35% 35%, rgba(245, 232, 215, 0.65), rgba(145, 130, 118, 0.38));
         border: 1.5px solid rgba(255, 235, 210, 0.55);
+        pointer-events: none;
       }
       .pb-btn-cluster {
         position: absolute;
-        right: calc(env(safe-area-inset-right, 0px) + 18px);
-        bottom: calc(env(safe-area-inset-bottom, 0px) + 18px);
-        width: 186px;
-        height: 176px;
+        right: calc(env(safe-area-inset-right, 0px) + 16px);
+        bottom: calc(env(safe-area-inset-bottom, 0px) + 24px);
+        width: 204px;
+        height: 184px;
         pointer-events: none;
       }
       .pb-btn {
@@ -485,8 +500,8 @@ export class TouchControlsOverlay {
         border-radius: 50%;
         font-family: 'Courier New', Courier, monospace;
         font-weight: 700;
-        color: rgba(245, 238, 228, 0.88);
-        background: rgba(24, 20, 28, 0.48);
+        color: rgba(245, 238, 228, 0.9);
+        background: rgba(24, 20, 28, 0.5);
         border: 2px solid rgba(220, 205, 190, 0.34);
         backdrop-filter: blur(2px);
         -webkit-backdrop-filter: blur(2px);
@@ -495,47 +510,53 @@ export class TouchControlsOverlay {
         outline: none;
       }
       .pb-btn-icon {
-        font-size: 18px;
+        font-size: 15px;
         line-height: 1;
       }
       .pb-btn-lbl {
-        font-size: 9px;
-        letter-spacing: 0.6px;
+        font-size: 8.5px;
+        letter-spacing: 0.5px;
         margin-top: 2px;
       }
       .pb-btn-fire {
         right: 6px;
-        bottom: 8px;
-        width: 82px;
-        height: 82px;
-        background: radial-gradient(circle, rgba(185, 42, 30, 0.54) 0%, rgba(75, 16, 14, 0.44) 100%);
-        border-color: rgba(255, 110, 80, 0.62);
+        bottom: 10px;
+        width: 84px;
+        height: 84px;
+        background: radial-gradient(circle, rgba(195, 44, 30, 0.58) 0%, rgba(75, 16, 14, 0.46) 100%);
+        border-color: rgba(255, 110, 80, 0.66);
       }
       .pb-btn-fire .pb-btn-icon {
         font-size: 24px;
       }
       .pb-btn-use {
-        right: 98px;
-        bottom: 24px;
-        width: 58px;
-        height: 58px;
-        border-color: rgba(110, 235, 150, 0.52);
-        background: rgba(20, 48, 34, 0.45);
-      }
-      .pb-btn-wpn {
-        right: 18px;
-        bottom: 102px;
+        right: 102px;
+        bottom: 20px;
         width: 56px;
         height: 56px;
-        border-color: rgba(245, 185, 75, 0.5);
-        background: rgba(50, 36, 16, 0.45);
+        border-color: rgba(110, 235, 150, 0.54);
+        background: rgba(20, 48, 34, 0.48);
+      }
+      .pb-btn-wpn {
+        width: 48px;
+        height: 48px;
+        border-color: rgba(245, 185, 75, 0.52);
+        background: rgba(50, 36, 16, 0.48);
+      }
+      .pb-btn-wpn-prev {
+        right: 62px;
+        bottom: 106px;
+      }
+      .pb-btn-wpn-next {
+        right: 6px;
+        bottom: 106px;
       }
       .pb-btn-run {
-        right: 92px;
-        bottom: 98px;
-        width: 46px;
-        height: 46px;
-        font-size: 10px;
+        right: 120px;
+        bottom: 92px;
+        width: 44px;
+        height: 44px;
+        font-size: 9.5px;
       }
       .pb-btn.pb-pressed {
         transform: scale(0.92);
@@ -543,17 +564,16 @@ export class TouchControlsOverlay {
       }
       .pb-btn-run.pb-toggled {
         border-color: rgba(255, 120, 60, 0.88);
-        background: rgba(165, 55, 25, 0.55);
+        background: rgba(165, 55, 25, 0.58);
         color: #fff;
       }
 
-      /* Responsive adaptation for Portrait phones */
       @media (orientation: portrait) {
         .pb-joy-base {
-          left: calc(env(safe-area-inset-left, 0px) + 66px);
-          bottom: calc(env(safe-area-inset-bottom, 0px) + 52px);
-          width: 98px;
-          height: 98px;
+          left: calc(env(safe-area-inset-left, 0px) + 64px);
+          bottom: calc(env(safe-area-inset-bottom, 0px) + 68px);
+          width: 96px;
+          height: 96px;
         }
         .pb-joy-stick {
           width: 40px;
@@ -561,31 +581,37 @@ export class TouchControlsOverlay {
         }
         .pb-btn-cluster {
           right: calc(env(safe-area-inset-right, 0px) + 10px);
-          bottom: calc(env(safe-area-inset-bottom, 0px) + 14px);
-          width: 162px;
-          height: 158px;
+          bottom: calc(env(safe-area-inset-bottom, 0px) + 36px);
+          width: 176px;
+          height: 164px;
         }
         .pb-btn-fire {
-          width: 72px;
-          height: 72px;
+          width: 74px;
+          height: 74px;
         }
         .pb-btn-use {
-          right: 86px;
-          bottom: 18px;
-          width: 52px;
-          height: 52px;
-        }
-        .pb-btn-wpn {
-          right: 12px;
-          bottom: 92px;
+          right: 90px;
+          bottom: 16px;
           width: 50px;
           height: 50px;
         }
+        .pb-btn-wpn {
+          width: 44px;
+          height: 44px;
+        }
+        .pb-btn-wpn-prev {
+          right: 54px;
+          bottom: 98px;
+        }
+        .pb-btn-wpn-next {
+          right: 4px;
+          bottom: 98px;
+        }
         .pb-btn-run {
-          right: 78px;
-          bottom: 88px;
-          width: 42px;
-          height: 42px;
+          right: 106px;
+          bottom: 82px;
+          width: 40px;
+          height: 40px;
         }
       }
     `;

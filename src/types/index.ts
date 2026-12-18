@@ -1,6 +1,6 @@
 /**
- * PHOBOS BREACH - Core Type Contracts
- * Strict modular types shared across engine, assets, and input subsystems.
+ * PHOBOS BREACH - Core Type Contracts (Phase 1 + Phase 2 Combat & VFX)
+ * Strict modular types shared across engine, assets, combat, and input subsystems.
  */
 
 export const TEX_SIZE = 64;
@@ -10,24 +10,112 @@ export const LIGHT_LEVELS = 32; // 0 (dark fog) .. 31 (full bright)
 
 export enum TextureId {
   NONE = 0, // Empty wall / Open Skybox when used in ceilingGrid
-  TECH_WALL = 1, // Paneles metálicos industriales UAC
-  TECH_PIPES = 2, // Paneles metálicos con tuberías y válvulas
-  HELL_BRICK = 3, // Ladrillos infernales con fisuras ígneas
-  VOLCANIC_ROCK = 4, // Roca volcánica basáltica
-  ARMORED_DOOR = 5, // Puerta blindada hidráulica interactiva
-  DOOR_FRAME = 6, // Marco / riel lateral de puerta blindada
-  TERMINAL_WALL = 7, // Terminal UAC con pantallas CRT brillantes
-  GRATE_WALL = 8, // Reja metálica industrial (con transparencia)
-  LAVA = 9, // Lava volcánica animada
-  ACID = 10, // Ácido radiactivo animado
-  FLOOR_METAL = 11, // Suelo industrial de placas metálicas
-  FLOOR_GRATE = 12, // Suelo de rejilla industrial
-  FLOOR_STONE = 13, // Suelo de piedra volcánica / losa infernal
-  CEIL_TECH = 14 // Techo industrial con luminarias
+  TECH_WALL = 1,
+  TECH_PIPES = 2,
+  HELL_BRICK = 3,
+  VOLCANIC_ROCK = 4,
+  ARMORED_DOOR = 5,
+  DOOR_FRAME = 6,
+  TERMINAL_WALL = 7,
+  GRATE_WALL = 8,
+  LAVA = 9,
+  ACID = 10,
+  FLOOR_METAL = 11,
+  FLOOR_GRATE = 12,
+  FLOOR_STONE = 13,
+  CEIL_TECH = 14
+}
+
+export enum SpriteId {
+  BARREL_IDLE_0 = 0,
+  BARREL_IDLE_1 = 1,
+  BARREL_EXP_0 = 2,
+  BARREL_EXP_1 = 3,
+  BARREL_EXP_2 = 4,
+  BARREL_EXP_3 = 5,
+  MEDKIT_SMALL = 6,
+  MEDKIT_LARGE = 7,
+  ARMOR_LIGHT = 8,
+  ARMOR_HEAVY = 9,
+  AMMO_BULLETS = 10,
+  AMMO_SHELLS = 11,
+  AMMO_CELLS = 12,
+  WPN_CHAINSAW = 13,
+  WPN_SHOTGUN = 14,
+  WPN_CHAINGUN = 15,
+  WPN_PLASMA = 16,
+  WPN_BFG = 17,
+  PROJ_PLASMA = 18,
+  PROJ_BFG = 19
+}
+
+export enum WeaponId {
+  CHAINSAW = 1,
+  PISTOL = 2,
+  SHOTGUN = 3,
+  CHAINGUN = 4,
+  PLASMA = 5,
+  BFG = 6
+}
+
+export type AmmoType = 'none' | 'bullets' | 'shells' | 'cells';
+
+export interface AmmoPool {
+  bullets: number;
+  shells: number;
+  cells: number;
+  maxBullets: number;
+  maxShells: number;
+  maxCells: number;
+}
+
+export interface WeaponSpec {
+  id: WeaponId;
+  name: string;
+  shortName: string;
+  ammoType: AmmoType;
+  ammoPerShot: number;
+  /** Minimum seconds between shots */
+  fireInterval: number;
+  automatic: boolean;
+  damage: number;
+  pellets: number;
+  spreadRad: number;
+  range: number;
+  recoilKick: number;
+  screenShake: number;
+  flashLightRadius: number;
+  flashLightIntensity: number;
+}
+
+export type WeaponSwitchPhase = 'ready' | 'lowering' | 'raising';
+
+export interface WeaponRuntimeState {
+  activeWeapon: WeaponId;
+  pendingWeapon: WeaponId | null;
+  switchPhase: WeaponSwitchPhase;
+  /** 0.0 = raised & ready, 1.0 = fully lowered off-screen */
+  switchOffset: number;
+  cooldownTimer: number;
+  /** Visual muzzle flash timer in seconds */
+  muzzleTimer: number;
+  /** Visual recoil kick (0..1) */
+  recoil: number;
+  /** Shotgun pump animation timer (0..1) */
+  pumpProgress: number;
+  /** Chaingun barrel rotation phase & thermal heat (0..1) */
+  spinPhase: number;
+  heat: number;
+  /** Chainsaw melee buzz vibration & active contact flag */
+  sawBuzzPhase: number;
+  sawCutting: boolean;
+  /** BFG-X pre-fire charge progress (0 = idle, >0 charging up to discharge) */
+  bfgChargeTimer: number;
+  bfgCharging: boolean;
 }
 
 export interface TextureFrame {
-  /** Raw packed 32-bit pixels (64x64). 0 indicates transparent texel (for grates/sprites). */
+  /** Raw packed 32-bit pixels (64x64). 0 indicates transparent texel. */
   raw: Uint32Array;
   /** Per-texel emissive intensity (0..255) that resists distance fog & sector darkness. */
   emissive: Uint8Array;
@@ -38,9 +126,7 @@ export interface TextureFrame {
 export interface ProceduralTexture {
   id: TextureId;
   name: string;
-  /** If true, DDA rays pass through and render back-to-front with alpha masking. */
   transparent: boolean;
-  /** Animation speed in frames per second (0 for static textures). */
   fps: number;
   frames: TextureFrame[];
 }
@@ -54,7 +140,6 @@ export interface SkyboxTexture {
 export interface TextureBank {
   isLittleEndian: boolean;
   textures: Map<TextureId, ProceduralTexture>;
-  /** Fast direct array indexed by TextureId for hot raycasting loops. */
   byId: (ProceduralTexture | undefined)[];
   skybox: SkyboxTexture;
   fogColor: { r: number; g: number; b: number };
@@ -65,36 +150,145 @@ export type DoorStatus = 'closed' | 'opening' | 'open' | 'closing';
 export interface DoorState {
   gridX: number;
   gridY: number;
-  /** 0.0 = fully closed, 1.0 = fully open */
   openOffset: number;
   status: DoorStatus;
-  /** Countdown in seconds before open door automatically closes */
   holdTimer: number;
+}
+
+export type PickupKind =
+  | 'medkit_small'
+  | 'medkit_large'
+  | 'armor_light'
+  | 'armor_heavy'
+  | 'ammo_bullets'
+  | 'ammo_shells'
+  | 'ammo_cells'
+  | 'weapon_chainsaw'
+  | 'weapon_shotgun'
+  | 'weapon_chaingun'
+  | 'weapon_plasma'
+  | 'weapon_bfg';
+
+export interface MapPickupSpawn {
+  x: number;
+  y: number;
+  kind: PickupKind;
+}
+
+export interface MapBarrelSpawn {
+  x: number;
+  y: number;
+}
+
+export interface PickupEntity {
+  id: number;
+  x: number;
+  y: number;
+  kind: PickupKind;
+  spriteId: SpriteId;
+  collected: boolean;
+  bobSeed: number;
+}
+
+export type BarrelStatus = 'intact' | 'detonating' | 'exploding' | 'destroyed';
+
+export interface BarrelEntity {
+  id: number;
+  x: number;
+  y: number;
+  radius: number;
+  hp: number;
+  status: BarrelStatus;
+  /** Used for chain-reaction delay or explosion animation progress */
+  timer: number;
+  hitFlashTimer: number;
+}
+
+export type ProjectileKind = 'plasma' | 'bfg';
+
+export interface ProjectileEntity {
+  id: number;
+  kind: ProjectileKind;
+  x: number;
+  y: number;
+  z: number;
+  vx: number;
+  vy: number;
+  radius: number;
+  directDamage: number;
+  splashRadius: number;
+  splashDamage: number;
+  trailTimer: number;
+  alive: boolean;
+}
+
+export interface Particle25D {
+  active: boolean;
+  x: number;
+  y: number;
+  /** Vertical world height (0.0 floor .. 1.0 ceiling) */
+  z: number;
+  vx: number;
+  vy: number;
+  vz: number;
+  gravity: number;
+  /** Apparent world size (e.g. 0.03 .. 0.16) */
+  size: number;
+  color: number;
+  fullBright: boolean;
+  life: number;
+  maxLife: number;
+}
+
+export interface DynamicLight {
+  x: number;
+  y: number;
+  radius: number;
+  /** Extra light levels added at center (0..18) */
+  intensity: number;
+}
+
+export interface BillboardSprite {
+  x: number;
+  y: number;
+  /** Vertical offset in world units (0 = resting on floor, >0 floating/centered) */
+  zOffset: number;
+  scale: number;
+  spriteId: SpriteId;
+  fullBright: boolean;
+  /** White impact flash highlight when damaged */
+  tintWhite: boolean;
+}
+
+export interface ScreenFxState {
+  shakeTimer: number;
+  shakeMagnitude: number;
+  pickupFlash: number; // 0..1 golden flash
+  damageFlash: number; // 0..1 red flash
+  bfgFlash: number; // 0..1 emerald ambient flash
+  hitmarkerTimer: number; // >0 shows crosshair hitmarker
 }
 
 export interface LevelMap {
   name: string;
   width: number;
   height: number;
-  /** Bit shift for row indexing when width is power-of-two (e.g. 5 for 32x32) */
   widthShift: number;
   wallGrid: Uint8Array;
   floorGrid: Uint8Array;
-  /** 0 (TextureId.NONE) means open skybox overhead */
   ceilGrid: Uint8Array;
-  /** Sector ambient light level per tile (0..31) */
   lightGrid: Uint8Array;
   spawnX: number;
   spawnY: number;
   spawnAngle: number;
+  pickups: MapPickupSpawn[];
+  barrels: MapBarrelSpawn[];
 }
 
 export interface PlayerState {
   x: number;
   y: number;
-  /** Eye height in world units (0.0 floor .. 1.0 ceiling), modulated by head-bob */
   eyeZ: number;
-  /** Horizontal yaw angle in radians */
   angle: number;
   velX: number;
   velY: number;
@@ -102,46 +296,37 @@ export interface PlayerState {
   isSprinting: boolean;
   bobPhase: number;
   bobAmplitude: number;
-  /** Dynamic FOV multiplier (widens slightly during sprint) */
   fovBoost: number;
-  /** Current selected weapon slot (1..4) prepared for future phases */
-  activeWeaponSlot: number;
-  /** Brief dynamic flash intensity when firing (0..1) */
+  health: number;
+  maxHealth: number;
+  armor: number;
+  maxArmor: number;
+  ammo: AmmoPool;
+  unlockedWeapons: Record<WeaponId, boolean>;
+  activeWeaponSlot: WeaponId;
   muzzleFlash: number;
-}
-
-/** Prepared contract for Phase 2 billboard sprites and projectiles using the column Z-buffer */
-export interface BillboardSprite {
-  x: number;
-  y: number;
-  zOffset: number;
-  scale: number;
-  textureId: number;
-  emissive: boolean;
+  /** Camera screen-shake offsets computed each frame */
+  shakeAngleOffset: number;
+  shakeZOffset: number;
 }
 
 export type DeviceInputMode = 'pc' | 'touch';
 
 export interface InputSnapshot {
-  /** Forward/backward movement (-1..1, analog-ready) */
   moveForward: number;
-  /** Strafe right/left (-1..1, analog-ready) */
   moveStrafe: number;
-  /** Horizontal yaw delta in radians for this frame */
   lookDeltaX: number;
   sprint: boolean;
   fireHeld: boolean;
   fireJustPressed: boolean;
   interactJustPressed: boolean;
-  /** Weapon switch cycle (+1 / -1) or 0 */
   weaponCycleDelta: number;
-  /** Direct weapon slot selection (1..4) or null */
   weaponSlotSelect: number | null;
 }
 
 export interface ControlSettings {
-  mouseSensitivity: number; // Default ~1.0
-  touchSensitivity: number; // Default ~1.0
+  mouseSensitivity: number;
+  touchSensitivity: number;
   resolutionScaleMode: ResolutionMode;
 }
 

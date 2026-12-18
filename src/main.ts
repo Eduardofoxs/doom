@@ -1,5 +1,8 @@
+import { ProceduralSpriteBank } from './assets/sprites';
 import { createPhobosTestMap } from './assets/testMap';
 import { createProceduralTextureBank } from './assets/textures';
+import { FirstPersonWeaponRenderer } from './assets/weaponSprites';
+import { CombatManager } from './combat/combatManager';
 import { GameLoop } from './engine/gameLoop';
 import { HudOverlay } from './engine/hudOverlay';
 import { Player } from './engine/player';
@@ -22,35 +25,48 @@ function bootstrapPhobosBreach(): void {
     'touchmove',
     (e) => {
       const target = e.target as HTMLElement | null;
-      if (!target || target.tagName !== 'INPUT') {
-        e.preventDefault();
+      if (!target || (target.tagName !== 'INPUT' && target.tagName !== 'SELECT')) {
+        if (e.cancelable) e.preventDefault();
       }
     },
     { passive: false }
   );
 
-  // 1. Synthesize all 64x64 pixel-art textures, 32-level light LUTs & Martian Skybox in memory
+  // 1. Synthesize all 64x64 pixel-art wall/floor textures, 2.5D billboards, & 6 first-person weapons
   const textureBank = createProceduralTextureBank();
+  const spriteBank = new ProceduralSpriteBank(textureBank.isLittleEndian);
+  const weaponRenderer = new FirstPersonWeaponRenderer();
 
-  // 2. Initialize 32x32 Phobos Facility test map, World doors & Player physics
+  // 2. Initialize 32x32 Phobos Facility test map, World doors, Player physics & Combat subsystem
   const levelMap = createPhobosTestMap();
   const world = new World(levelMap);
   const player = new Player(levelMap.spawnX, levelMap.spawnY, levelMap.spawnAngle);
+  const combat = new CombatManager(levelMap, textureBank.isLittleEndian);
 
-  // 3. Initialize ImageData Uint32Array 2.5D Raycaster + column Z-Buffer
-  const raycaster = new Raycaster(canvas, textureBank);
+  // 3. Initialize ImageData Uint32Array 2.5D Raycaster + column Z-Buffer + depth-sorted sprites
+  const raycaster = new Raycaster(canvas, textureBank, spriteBank);
 
-  // 4. Initialize automatic dual PC (Pointer Lock + WASD) / Mobile (Multi-touch) input
+  // 4. Initialize hybrid PC (Pointer Lock + Drag Fallback + WASD) & Mobile (Multi-touch) input
   const inputManager = new InputManager(canvas, appContainer);
 
-  // 5. Wire decoupled deltaTime GameLoop + dynamic resolution scaler + tactical HUD
+  // 5. Wire decoupled deltaTime GameLoop + dynamic resolution scaler + tactical Combat HUD
   let hud!: HudOverlay;
-  const gameLoop = new GameLoop(canvas, world, player, raycaster, inputManager, {
-    onTelemetry: (telemetry) => hud?.updateTelemetry(telemetry),
-    onHudMessage: (msg) => hud?.showToast(msg)
-  });
+  const gameLoop = new GameLoop(
+    canvas,
+    world,
+    player,
+    combat,
+    raycaster,
+    weaponRenderer,
+    inputManager,
+    {
+      onTelemetry: (telemetry) => hud?.updateTelemetry(telemetry),
+      onFrameHudSync: () => hud?.syncFrameHud(),
+      onHudMessage: (msg) => hud?.showToast(msg)
+    }
+  );
 
-  hud = new HudOverlay(appContainer, inputManager, gameLoop, player.state);
+  hud = new HudOverlay(appContainer, inputManager, gameLoop, player.state, combat);
 
   gameLoop.start();
 }

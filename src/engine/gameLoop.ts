@@ -1,5 +1,7 @@
-import { RenderTelemetry, ResolutionMode } from '../types';
+import { FirstPersonWeaponRenderer } from '../assets/weaponSprites';
+import { CombatManager } from '../combat/combatManager';
 import { InputManager } from '../input/inputManager';
+import { RenderTelemetry, ResolutionMode } from '../types';
 import { Player } from './player';
 import { Raycaster } from './raycaster';
 import { World } from './world';
@@ -14,6 +16,7 @@ const AUTO_BASE_SHORT_AXIS = 288;
 
 export interface GameLoopCallbacks {
   onTelemetry?: (telemetry: RenderTelemetry) => void;
+  onFrameHudSync?: () => void;
   onHudMessage?: (message: string) => void;
 }
 
@@ -21,7 +24,9 @@ export class GameLoop {
   private readonly canvas: HTMLCanvasElement;
   private readonly world: World;
   private readonly player: Player;
+  private readonly combat: CombatManager;
   private readonly raycaster: Raycaster;
+  private readonly weaponRenderer: FirstPersonWeaponRenderer;
   private readonly input: InputManager;
   private readonly callbacks: GameLoopCallbacks;
 
@@ -43,14 +48,18 @@ export class GameLoop {
     canvas: HTMLCanvasElement,
     world: World,
     player: Player,
+    combat: CombatManager,
     raycaster: Raycaster,
+    weaponRenderer: FirstPersonWeaponRenderer,
     input: InputManager,
     callbacks: GameLoopCallbacks = {}
   ) {
     this.canvas = canvas;
     this.world = world;
     this.player = player;
+    this.combat = combat;
     this.raycaster = raycaster;
+    this.weaponRenderer = weaponRenderer;
     this.input = input;
     this.callbacks = callbacks;
     this.resolutionMode = input.getSettings().resolutionScaleMode;
@@ -91,7 +100,6 @@ export class GameLoop {
     const rawDtMs = now - this.lastTimestamp;
     this.lastTimestamp = now;
 
-    // Clamp deltaTime to max 50ms (20 FPS floor) so tab switching never causes tunneling
     const dt = Math.min(0.05, Math.max(0.0001, rawDtMs * 0.001));
     this.elapsedSeconds += dt;
 
@@ -100,17 +108,51 @@ export class GameLoop {
     // 1. Poll dual PC/Mobile controls
     const inputSnap = this.input.poll(dt);
 
-    // 2. Update Player physics, sliding collision, sprint & interactions
-    const hudMsg = this.player.update(dt, inputSnap, this.world);
-    if (hudMsg && this.callbacks.onHudMessage) {
-      this.callbacks.onHudMessage(hudMsg);
+    // 2. Update Player physics, sliding wall + barrel collision, sprint & world interaction
+    const worldMsg = this.player.update(dt, inputSnap, this.world, (state) =>
+      this.combat.resolveBarrelCollisions(state)
+    );
+    if (worldMsg) {
+      this.callbacks.onHudMessage?.(worldMsg);
     }
 
-    // 3. Update World state (sliding blast doors)
+    // 3. Update Combat (6 weapons, hitscan, 2.5D projectiles, pickups, barrels, particles & VFX)
+    const combatMsg = this.combat.update(
+      dt,
+      this.elapsedSeconds,
+      inputSnap,
+      this.player.state,
+      this.world
+    );
+    if (combatMsg) {
+      this.callbacks.onHudMessage?.(combatMsg);
+    }
+
+    // 4. Update World sliding doors
     this.world.update(dt, this.player.state.x, this.player.state.y);
 
-    // 4. Render 2.5D raycasted scene to pixel buffer
-    this.raycaster.render(this.world, this.player.state, this.elapsedSeconds);
+    // 5. Render 2.5D scene + dynamic lights + Z-buffered sprites & particles
+    this.raycaster.render(
+      this.world,
+      this.player.state,
+      this.elapsedSeconds,
+      this.combat.getBillboards(),
+      this.combat.particles.pool,
+      this.combat.getDynamicLights()
+    );
+
+    // 6. Render crisp procedural first-person weapon viewmodel over 3D scene
+    this.weaponRenderer.render(
+      this.raycaster.getContext(),
+      this.raycaster.getWidth(),
+      this.raycaster.getHeight(),
+      this.player.state,
+      this.combat.weaponState,
+      this.elapsedSeconds
+    );
+
+    // 7. Update lightweight per-frame screen VFX (flashes, hitmarker, combat counters)
+    this.callbacks.onFrameHudSync?.();
 
     const workMs = performance.now() - frameStart;
     this.updateTelemetryAndDynamicScale(rawDtMs, workMs);
@@ -126,40 +168,34 @@ export class GameLoop {
     this.frameCounter++;
     this.fpsAccumTime += rawDtMs;
 
-    // Evaluate dynamic resolution adjustment in AUTO mode
     if (this.resolutionMode === 'auto') {
       if (this.cooldownFrames > 0) {
         this.cooldownFrames--;
       } else if (this.smoothFrameMs > 18.4 && this.autoScale > 0.6) {
-        // Frame rate dipping under ~54 FPS -> reduce internal resolution to lock 60 FPS
         this.autoScale = Math.max(0.6, +(this.autoScale - 0.1).toFixed(2));
         this.applyViewportResolution();
         this.cooldownFrames = 45;
       } else if (this.smoothFrameMs < 14.5 && workMs < 7.5 && this.autoScale < 1.05) {
-        // Plenty of CPU/GPU headroom -> restore crispness smoothly
         this.autoScale = Math.min(1.05, +(this.autoScale + 0.08).toFixed(2));
         this.applyViewportResolution();
         this.cooldownFrames = 90;
       }
     }
 
-    // Emit HUD telemetry 4 times per second to avoid DOM overhead
     if (this.fpsAccumTime >= 250) {
       this.currentFps = Math.round((this.frameCounter * 1000) / this.fpsAccumTime);
       this.frameCounter = 0;
       this.fpsAccumTime = 0;
 
-      if (this.callbacks.onTelemetry) {
-        this.callbacks.onTelemetry({
-          fps: this.currentFps,
-          frameTimeMs: this.smoothFrameMs,
-          internalWidth: this.raycaster.getWidth(),
-          internalHeight: this.raycaster.getHeight(),
-          resolutionScale: this.autoScale,
-          resolutionMode: this.resolutionMode,
-          zoneName: this.world.getZoneName(this.player.state.x, this.player.state.y)
-        });
-      }
+      this.callbacks.onTelemetry?.({
+        fps: this.currentFps,
+        frameTimeMs: this.smoothFrameMs,
+        internalWidth: this.raycaster.getWidth(),
+        internalHeight: this.raycaster.getHeight(),
+        resolutionScale: this.autoScale,
+        resolutionMode: this.resolutionMode,
+        zoneName: this.world.getZoneName(this.player.state.x, this.player.state.y)
+      });
     }
   }
 
@@ -178,16 +214,13 @@ export class GameLoop {
     let internalH: number;
 
     if (aspect >= 1) {
-      // Landscape (PC or rotated Mobile)
       internalH = targetShortAxis;
       internalW = Math.round(targetShortAxis * aspect);
     } else {
-      // Portrait Mobile
       internalW = targetShortAxis;
       internalH = Math.round(targetShortAxis / aspect);
     }
 
-    // Align width to even integer for crisp center crosshair alignment
     internalW = (internalW >> 1) << 1;
     internalH = (internalH >> 1) << 1;
 

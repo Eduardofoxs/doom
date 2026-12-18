@@ -1,10 +1,10 @@
-import { InputSnapshot, PlayerState } from '../types';
+import { InputSnapshot, PlayerState, WeaponId } from '../types';
 import { World } from './world';
 
-const WALK_SPEED = 3.85; // World units / sec
-const SPRINT_SPEED = 6.15; // World units / sec
-const ACCELERATION = 22.0; // Snappy DOOM-like responsiveness with light inertia
-const FRICTION = 13.5; // Smooth glide-stop deceleration
+const WALK_SPEED = 3.85;
+const SPRINT_SPEED = 6.15;
+const ACCELERATION = 22.0;
+const FRICTION = 13.5;
 const PLAYER_RADIUS = 0.27;
 const BASE_EYE_Z = 0.5;
 
@@ -36,21 +36,47 @@ export class Player {
       bobPhase: 0,
       bobAmplitude: 0,
       fovBoost: 0,
-      activeWeaponSlot: 1,
-      muzzleFlash: 0
+      health: 85, // Starts at 85 so medkits near spawn can be tested immediately!
+      maxHealth: 100,
+      armor: 25,
+      maxArmor: 200,
+      ammo: {
+        bullets: 60,
+        shells: 12,
+        cells: 40,
+        maxBullets: 200,
+        maxShells: 50,
+        maxCells: 300
+      },
+      unlockedWeapons: {
+        [WeaponId.CHAINSAW]: true,
+        [WeaponId.PISTOL]: true,
+        [WeaponId.SHOTGUN]: false,
+        [WeaponId.CHAINGUN]: false,
+        [WeaponId.PLASMA]: false,
+        [WeaponId.BFG]: false
+      },
+      activeWeaponSlot: WeaponId.PISTOL,
+      muzzleFlash: 0,
+      shakeAngleOffset: 0,
+      shakeZOffset: 0
     };
   }
 
   /**
    * Advances player movement, inertia, circle-vs-grid sliding collision, head-bob,
-   * weapon slot cycling, and world interaction.
-   * Returns an optional HUD notification message if an interaction occurred.
+   * and world door/terminal interaction.
    */
-  update(dt: number, input: InputSnapshot, world: World): string | null {
+  update(
+    dt: number,
+    input: InputSnapshot,
+    world: World,
+    resolveExtraCollisions?: (state: PlayerState) => void
+  ): string | null {
     const s = this.state;
     let hudMessage: string | null = null;
 
-    // 1. Horizontal camera yaw rotation (wrapped cleanly to [-PI, PI])
+    // 1. Horizontal camera yaw rotation
     s.angle += input.lookDeltaX;
     if (s.angle > Math.PI) s.angle -= Math.PI * 2;
     else if (s.angle < -Math.PI) s.angle += Math.PI * 2;
@@ -83,9 +109,10 @@ export class Player {
       }
     }
 
-    // 4. Integrate position and solve smooth circle-vs-AABB sliding collision
+    // 4. Integrate position and solve smooth circle-vs-AABB sliding collision (+ barrel collision)
     s.x += s.velX * dt;
     s.y += s.velY * dt;
+    resolveExtraCollisions?.(s);
     this.resolveSlidingCollisions(world);
 
     // 5. Head-bob & dynamic sprint FOV feedback
@@ -105,25 +132,10 @@ export class Player {
     const targetFovBoost = s.isSprinting && groundSpeed > WALK_SPEED * 0.85 ? 0.065 : 0;
     s.fovBoost += (targetFovBoost - s.fovBoost) * Math.min(1, dt * 10);
 
-    // 6. Weapon slot switching & muzzle flash decay (foundations ready for Phase 2 combat)
-    if (input.weaponSlotSelect !== null) {
-      if (s.activeWeaponSlot !== input.weaponSlotSelect) {
-        s.activeWeaponSlot = input.weaponSlotSelect;
-        hudMessage = `RANURA DE ARMA [${s.activeWeaponSlot}] SELECCIONADA`;
-      }
-    } else if (input.weaponCycleDelta !== 0) {
-      const dir = input.weaponCycleDelta > 0 ? 1 : -1;
-      s.activeWeaponSlot = ((((s.activeWeaponSlot - 1 + dir) % 4) + 4) % 4) + 1;
-      hudMessage = `RANURA DE ARMA [${s.activeWeaponSlot}] SELECCIONADA`;
-    }
+    // 6. Decay muzzle flash intensity
+    s.muzzleFlash = Math.max(0, s.muzzleFlash - dt * 11.0);
 
-    if (input.fireJustPressed || (input.fireHeld && s.muzzleFlash <= 0.05)) {
-      s.muzzleFlash = 1.0;
-    } else {
-      s.muzzleFlash = Math.max(0, s.muzzleFlash - dt * 11.0);
-    }
-
-    // 7. Interactive environment trigger (Space / E / Mobile USE)
+    // 7. Interactive environment trigger ([E] on PC / [USAR] on Mobile)
     if (input.interactJustPressed) {
       const interactMsg = world.interact(s.x, s.y, s.angle);
       if (interactMsg) {
@@ -134,10 +146,6 @@ export class Player {
     return hudMessage;
   }
 
-  /**
-   * Two-pass Circle vs Grid-Tile AABB solver:
-   * Preserves 100% tangential velocity along walls while gliding smoothly around pillar corners.
-   */
   private resolveSlidingCollisions(world: World): void {
     const s = this.state;
     const r = s.radius;
@@ -147,7 +155,6 @@ export class Player {
       const cellX = s.x | 0;
       const cellY = s.y | 0;
 
-      // If somehow inside a closing door cell, push out gracefully
       if (world.isSolidForBody(cellX, cellY)) {
         const dx = s.x - (cellX + 0.5);
         const dy = s.y - (cellY + 0.5);
@@ -161,14 +168,11 @@ export class Player {
       }
 
       for (let i = 0; i < COLLISION_NEIGHBORS.length; i++) {
-        const nxOff = COLLISION_NEIGHBORS[i][0];
-        const nyOff = COLLISION_NEIGHBORS[i][1];
-        const tx = cellX + nxOff;
-        const ty = cellY + nyOff;
+        const tx = cellX + COLLISION_NEIGHBORS[i][0];
+        const ty = cellY + COLLISION_NEIGHBORS[i][1];
 
         if (!world.isSolidForBody(tx, ty)) continue;
 
-        // Closest point on tile [tx, tx + 1] x [ty, ty + 1] to player circle center
         const closestX = s.x < tx ? tx : s.x > tx + 1 ? tx + 1 : s.x;
         const closestY = s.y < ty ? ty : s.y > ty + 1 ? ty + 1 : s.y;
 
@@ -182,11 +186,9 @@ export class Player {
           const normX = dx / dist;
           const normY = dy / dist;
 
-          // Push player out of wall penetration
           s.x += normX * overlap;
           s.y += normY * overlap;
 
-          // Cancel only inward normal velocity so player slides smoothly parallel to wall
           const velDotNorm = s.velX * normX + s.velY * normY;
           if (velDotNorm < 0) {
             s.velX -= normX * velDotNorm;
