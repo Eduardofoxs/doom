@@ -1,8 +1,15 @@
-import { LevelMap, MapBarrelSpawn, MapPickupSpawn, TextureId } from '../types';
+import {
+  LevelMap,
+  MapBarrelSpawn,
+  MapEnemySpawn,
+  MapPickupSpawn,
+  TextureId
+} from '../types';
 
 /**
  * Builds the 32x32 "UAC PHOBOS ANOMALY - SECTOR B4" test map, populated with
- * all 6 weapons, ammo caches, medkits, armor vests, and chain-reaction barrel clusters.
+ * all 6 weapons, ammo caches, medkits, armor vests, chain-reaction barrel clusters,
+ * and 30 enemies across all 5 archetypes positioned for combat & infighting!
  */
 const WALL_BLUEPRINT: string[] = [
   //01234567890123456789012345678901
@@ -41,37 +48,37 @@ const WALL_BLUEPRINT: string[] = [
 ];
 
 const TEST_MAP_PICKUPS: MapPickupSpawn[] = [
-  // --- UAC Command Hub (Immediate Arsenal & Pickups right around Spawn 6.5, 5.5) ---
-  { x: 9.2, y: 5.5, kind: 'weapon_shotgun' }, // Directly ahead of player at spawn!
+  // --- UAC Command Hub (Immediate Arsenal & Pickups around Spawn 6.5, 5.5) ---
+  { x: 9.2, y: 5.5, kind: 'weapon_shotgun' },
   { x: 8.2, y: 4.3, kind: 'ammo_shells' },
-  { x: 2.3, y: 2.2, kind: 'weapon_chaingun' }, // NW weapon rack
+  { x: 2.3, y: 2.2, kind: 'weapon_chaingun' },
   { x: 3.6, y: 2.2, kind: 'ammo_bullets' },
-  { x: 10.6, y: 2.2, kind: 'weapon_plasma' }, // NE weapon rack
+  { x: 10.6, y: 2.2, kind: 'weapon_plasma' },
   { x: 9.2, y: 2.2, kind: 'ammo_cells' },
-  { x: 2.2, y: 4.8, kind: 'medkit_small' }, // West medical station (+25 HP)
-  { x: 2.2, y: 6.8, kind: 'armor_light' }, // SW armor rack (+50 Armor)
+  { x: 2.2, y: 4.8, kind: 'medkit_small' },
+  { x: 2.2, y: 6.8, kind: 'armor_light' },
   { x: 5.4, y: 7.3, kind: 'ammo_bullets' },
-  { x: 10.5, y: 7.3, kind: 'weapon_bfg' }, // SE experimental weapon pod (BFG-X)
+  { x: 10.5, y: 7.3, kind: 'weapon_bfg' },
   { x: 9.2, y: 7.3, kind: 'ammo_cells' },
 
-  // --- Toxic Processing Wing (Behind Grate Window) ---
+  // --- Toxic Processing Wing ---
   { x: 15.5, y: 1.7, kind: 'weapon_chaingun' },
   { x: 17.6, y: 2.4, kind: 'ammo_bullets' },
   { x: 13.7, y: 6.6, kind: 'medkit_small' },
   { x: 17.6, y: 7.2, kind: 'ammo_shells' },
 
-  // --- Phobos Open-Air Courtyard (Skybox Sector) ---
+  // --- Phobos Open-Air Courtyard ---
   { x: 7.5, y: 13.5, kind: 'weapon_plasma' },
   { x: 6.2, y: 13.5, kind: 'ammo_cells' },
   { x: 8.8, y: 13.5, kind: 'ammo_shells' },
-  { x: 7.5, y: 20.4, kind: 'weapon_bfg' }, // BFG-X overlooking courtyard barrel field!
+  { x: 7.5, y: 20.4, kind: 'weapon_bfg' },
   { x: 9.4, y: 20.4, kind: 'ammo_cells' },
-  { x: 11.8, y: 21.5, kind: 'armor_heavy' }, // Mega-Armor (+100)
-  { x: 2.4, y: 22.5, kind: 'medkit_large' }, // Large Medkit (+50)
+  { x: 11.8, y: 21.5, kind: 'armor_heavy' },
+  { x: 2.4, y: 22.5, kind: 'medkit_large' },
   { x: 6.0, y: 11.5, kind: 'ammo_bullets' },
   { x: 12.5, y: 12.5, kind: 'medkit_small' },
 
-  // --- Radioactive Waste Vault (South-West) ---
+  // --- Radioactive Waste Vault ---
   { x: 2.4, y: 27.6, kind: 'ammo_shells' },
   { x: 12.2, y: 27.6, kind: 'medkit_large' },
   { x: 7.5, y: 27.5, kind: 'ammo_cells' },
@@ -80,7 +87,7 @@ const TEST_MAP_PICKUPS: MapPickupSpawn[] = [
   { x: 15.8, y: 11.5, kind: 'ammo_bullets' },
   { x: 15.8, y: 25.5, kind: 'armor_light' },
 
-  // --- Volcanic Breach & Infernal Hell Sanctum (East Wing) ---
+  // --- Volcanic Breach & Infernal Hell Sanctum ---
   { x: 25.5, y: 2.5, kind: 'weapon_bfg' },
   { x: 23.5, y: 2.5, kind: 'ammo_cells' },
   { x: 27.5, y: 2.5, kind: 'ammo_cells' },
@@ -96,15 +103,14 @@ const TEST_MAP_BARRELS: MapBarrelSpawn[] = [
   { x: 11.1, y: 3.6 },
   { x: 11.1, y: 6.4 },
 
-  // Chain-reaction row behind the See-Through Steel Grate in Toxic Processing Canal!
-  // Shoot through the grate from the Spawn Room to detonate all 5 across the acid trench!
+  // Chain-reaction row behind the See-Through Steel Grate in Toxic Processing Canal
   { x: 13.9, y: 3.4 },
   { x: 13.9, y: 4.5 },
   { x: 13.9, y: 5.6 },
   { x: 17.2, y: 3.8 },
   { x: 17.2, y: 5.2 },
 
-  // Phobos Open-Air Courtyard massive 7-barrel chain-reaction arc!
+  // Phobos Open-Air Courtyard massive 7-barrel chain-reaction arc
   { x: 4.4, y: 18.4 },
   { x: 5.9, y: 18.3 },
   { x: 7.5, y: 18.2 },
@@ -142,6 +148,56 @@ const TEST_MAP_BARRELS: MapBarrelSpawn[] = [
   { x: 23.5, y: 25.5 }
 ];
 
+const TEST_MAP_ENEMIES: MapEnemySpawn[] = [
+  // 1. UAC Command Hub: Two Possessed Troopers guarding exits (facing away/angled initially so player isn't cheap-shot on frame 1!)
+  { x: 7.5, y: 7.4, archetype: 'trooper', angle: Math.PI * 0.5 },
+  { x: 10.6, y: 3.6, archetype: 'trooper', angle: Math.PI },
+
+  // 2. Toxic Processing Wing (visible behind see-through steel grate G! Shoot barrels or bait Infighting between Troopers & Imps!)
+  { x: 14.6, y: 2.5, archetype: 'trooper', angle: Math.PI },
+  { x: 17.5, y: 3.1, archetype: 'imp', angle: Math.PI },
+  { x: 14.7, y: 6.4, archetype: 'trooper', angle: Math.PI },
+  { x: 17.5, y: 6.3, archetype: 'imp', angle: Math.PI },
+
+  // 3. Upper Phobos Courtyard & Eastern Observation Bay
+  { x: 5.8, y: 11.8, archetype: 'trooper', angle: -Math.PI * 0.5 },
+  { x: 9.2, y: 12.2, archetype: 'imp', angle: -Math.PI * 0.5 },
+  { x: 12.5, y: 13.5, archetype: 'demon', angle: Math.PI },
+
+  // 4. Main Phobos Open-Air Courtyard Arena (All 5 Archetypes mixed for epic combat & Infighting!)
+  { x: 4.2, y: 19.8, archetype: 'demon', angle: -Math.PI * 0.5 },
+  { x: 10.8, y: 19.8, archetype: 'demon', angle: -Math.PI * 0.5 },
+  { x: 5.2, y: 22.8, archetype: 'spectre', angle: -Math.PI * 0.5 },
+  { x: 10.2, y: 22.6, archetype: 'spectre', angle: -Math.PI * 0.5 },
+  { x: 2.5, y: 24.8, archetype: 'imp', angle: -Math.PI * 0.4 },
+  { x: 12.2, y: 24.8, archetype: 'imp', angle: -Math.PI * 0.6 },
+  { x: 7.5, y: 24.6, archetype: 'hellknight', angle: -Math.PI * 0.5 },
+
+  // 5. Radioactive Waste Vault (South-West)
+  { x: 3.2, y: 27.5, archetype: 'trooper', angle: 0 },
+  { x: 11.8, y: 27.5, archetype: 'imp', angle: Math.PI },
+  { x: 7.5, y: 27.4, archetype: 'demon', angle: -Math.PI * 0.5 },
+
+  // 6. Central Containment Corridor
+  { x: 15.8, y: 10.4, archetype: 'trooper', angle: Math.PI * 0.5 },
+  { x: 16.2, y: 14.6, archetype: 'demon', angle: -Math.PI * 0.5 },
+  { x: 15.8, y: 20.2, archetype: 'imp', angle: -Math.PI * 0.5 },
+
+  // 7. North Volcanic Cavern (Open Sky Fissure)
+  { x: 23.2, y: 2.8, archetype: 'imp', angle: Math.PI },
+  { x: 27.8, y: 3.2, archetype: 'spectre', angle: Math.PI },
+  { x: 25.5, y: 6.2, archetype: 'hellknight', angle: -Math.PI * 0.5 },
+
+  // 8. Hell Brick Sanctum (Ceremonial Breach Chamber)
+  { x: 21.2, y: 13.5, archetype: 'demon', angle: Math.PI },
+  { x: 25.8, y: 12.5, archetype: 'imp', angle: Math.PI },
+  { x: 24.2, y: 14.5, archetype: 'hellknight', angle: Math.PI },
+
+  // 9. South Volcanic Gorge
+  { x: 23.5, y: 20.2, archetype: 'spectre', angle: -Math.PI * 0.5 },
+  { x: 23.5, y: 26.6, archetype: 'hellknight', angle: -Math.PI * 0.5 }
+];
+
 export function createPhobosTestMap(): LevelMap {
   const width = 32;
   const height = 32;
@@ -155,7 +211,7 @@ export function createPhobosTestMap(): LevelMap {
 
   let spawnX = 6.5;
   let spawnY = 5.5;
-  const spawnAngle = 0.0; // Facing East towards Shotgun, barrels & grate window
+  const spawnAngle = 0.0;
 
   for (let y = 0; y < height; y++) {
     const row = WALL_BLUEPRINT[y];
@@ -276,7 +332,8 @@ export function createPhobosTestMap(): LevelMap {
     spawnY,
     spawnAngle,
     pickups: TEST_MAP_PICKUPS,
-    barrels: TEST_MAP_BARRELS
+    barrels: TEST_MAP_BARRELS,
+    enemies: TEST_MAP_ENEMIES
   };
 }
 

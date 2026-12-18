@@ -1,4 +1,4 @@
-import { Particle25D } from '../types';
+import { Particle25D, ProjectileKind } from '../types';
 
 const MAX_PARTICLES = 420;
 
@@ -222,6 +222,107 @@ export class ParticleSystem25D {
         i === 0 ? this.pack(90, 255, 120) : this.pack(220, 255, 225),
         true,
         0.24
+      );
+    }
+  }
+
+  /** Resets all active particles on instant mission retry */
+  clear(): void {
+    for (let i = 0; i < MAX_PARTICLES; i++) {
+      this.pool[i].active = false;
+    }
+    this.cursor = 0;
+  }
+
+  /** Blood / demon ichor splatter when bullets, chainsaw, plasma or explosions strike an enemy */
+  spawnBloodSplatter(
+    x: number,
+    y: number,
+    z: number,
+    colorKind: 'red' | 'violet' | 'green',
+    count = 10
+  ): void {
+    for (let i = 0; i < count; i++) {
+      const ang = Math.random() * Math.PI * 2;
+      const spd = 0.8 + Math.random() * 2.8;
+      const bright = i % 3 === 0;
+
+      let col: number;
+      let fullBright = false;
+      if (colorKind === 'red') {
+        col = bright ? this.pack(220, 26, 26) : this.pack(135, 12, 16);
+      } else if (colorKind === 'violet') {
+        col = bright ? this.pack(140, 85, 255) : this.pack(85, 35, 195);
+        fullBright = bright;
+      } else {
+        col = bright ? this.pack(85, 250, 105) : this.pack(38, 175, 58);
+        fullBright = bright;
+      }
+
+      this.emit(
+        x + (Math.random() - 0.5) * 0.14,
+        y + (Math.random() - 0.5) * 0.14,
+        z + (Math.random() - 0.5) * 0.12,
+        Math.cos(ang) * spd,
+        Math.sin(ang) * spd,
+        0.5 + Math.random() * 1.9,
+        5.4,
+        0.042 + Math.random() * 0.036,
+        col,
+        fullBright,
+        0.24 + Math.random() * 0.26
+      );
+    }
+  }
+
+  /** Trail & impact particles for Enemy 2.5D Projectiles (Imp Fireball, Spectre Orb, Hell Bolt) */
+  spawnEnemyProjTrail(x: number, y: number, z: number, kind: ProjectileKind): void {
+    let col: number;
+    if (kind === 'imp_fireball') {
+      col = Math.random() > 0.4 ? this.pack(255, 145, 28) : this.pack(255, 230, 120);
+    } else if (kind === 'spectre_orb') {
+      col = Math.random() > 0.4 ? this.pack(185, 65, 255) : this.pack(95, 235, 255);
+    } else {
+      col = Math.random() > 0.4 ? this.pack(55, 245, 95) : this.pack(200, 255, 195);
+    }
+
+    this.emit(
+      x + (Math.random() - 0.5) * 0.08,
+      y + (Math.random() - 0.5) * 0.08,
+      z + (Math.random() - 0.5) * 0.06,
+      (Math.random() - 0.5) * 0.5,
+      (Math.random() - 0.5) * 0.5,
+      0.15 + Math.random() * 0.35,
+      0,
+      0.048,
+      col,
+      true,
+      0.17
+    );
+  }
+
+  spawnEnemyProjImpact(x: number, y: number, z: number, kind: ProjectileKind): void {
+    for (let i = 0; i < 12; i++) {
+      const ang = Math.random() * Math.PI * 2;
+      const spd = 1.0 + Math.random() * 2.8;
+      const col =
+        kind === 'imp_fireball'
+          ? this.pack(255, 130, 25)
+          : kind === 'spectre_orb'
+            ? this.pack(175, 75, 255)
+            : this.pack(65, 255, 100);
+      this.emit(
+        x,
+        y,
+        z,
+        Math.cos(ang) * spd,
+        Math.sin(ang) * spd,
+        (Math.random() - 0.3) * 2.2,
+        2.6,
+        0.052,
+        col,
+        true,
+        0.24 + Math.random() * 0.16
       );
     }
   }

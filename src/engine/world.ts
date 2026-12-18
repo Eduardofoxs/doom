@@ -44,6 +44,16 @@ export class World {
     return this.doorGrid[idx];
   }
 
+  /** Closes all blast doors cleanly on instant mission retry */
+  reset(): void {
+    for (let i = 0; i < this.doors.length; i++) {
+      const d = this.doors[i];
+      d.openOffset = 0;
+      d.status = 'closed';
+      d.holdTimer = 0;
+    }
+  }
+
   getZoneName(x: number, y: number): string {
     return getZoneNameAt(x, y);
   }

@@ -1,7 +1,9 @@
 import { CombatManager } from '../combat/combatManager';
 import { ALL_WEAPON_IDS, getAmmoCountForWeapon, WEAPON_SPECS } from '../combat/weapons';
+import { EnemyManager } from '../entities/enemyManager';
 import { InputManager } from '../input/inputManager';
 import {
+  DamageDirection,
   DeviceInputMode,
   PlayerState,
   RenderTelemetry,
@@ -21,6 +23,10 @@ export class HudOverlay {
   private readonly hitmarkerEl: HTMLDivElement;
   private readonly fxOverlayEl: HTMLDivElement;
 
+  // Dramatic 0 HP Death Overlay
+  private readonly deathOverlayEl: HTMLDivElement;
+  private readonly deathSubEl: HTMLDivElement;
+
   // DOOM Status Bar elements
   private readonly healthValEl: HTMLElement;
   private readonly armorValEl: HTMLElement;
@@ -31,7 +37,7 @@ export class HudOverlay {
   private toastTimeout = 0;
   private settingsOpen = false;
 
-  // Cached values to avoid unnecessary DOM writes on 60+ FPS frames
+  // Dirty-checking cache
   private lastHealth = -1;
   private lastArmor = -1;
   private lastActiveAmmoStr = '';
@@ -40,20 +46,22 @@ export class HudOverlay {
   private lastUnlockedMask = -1;
   private lastFxCss = '';
   private lastHitmarkerVisible = false;
+  private lastDeathVisible = false;
 
   constructor(
     container: HTMLElement,
     private readonly input: InputManager,
     private readonly gameLoop: GameLoop,
     private readonly playerState: PlayerState,
-    private readonly combat: CombatManager
+    private readonly combat: CombatManager,
+    private readonly enemies: EnemyManager
   ) {
     this.injectStyles();
 
     const hud = document.createElement('div');
     hud.className = 'pb-hud';
 
-    // Fullscreen non-blocking VFX flash layer (pickup gold / damage red / BFG emerald)
+    // Fullscreen non-blocking VFX flash layer (directional red damage / gold pickup / emerald BFG)
     this.fxOverlayEl = document.createElement('div');
     this.fxOverlayEl.className = 'pb-fx-layer';
 
@@ -101,12 +109,38 @@ export class HudOverlay {
     this.toastEl = document.createElement('div');
     this.toastEl.className = 'pb-toast';
 
-    // Clear PC Pointer-Lock instruction notice (disappears once captured; pointer-events: none!)
+    // Clear PC Pointer-Lock instruction notice
     this.promptEl = document.createElement('div');
     this.promptEl.className = 'pb-prompt';
     this.promptEl.innerHTML =
       '<strong>Clic en el juego para capturar ratón · ESC para soltar</strong>' +
       '<span>WASD Mover · Clic Izq / F / Espacio Disparar · E Usar · 1–6 / Rueda Armas · Respaldo: Arrastra con Clic Derecho</span>';
+
+    // Dramatic 0 HP Death Screen Overlay (pointer-events: none on backdrop, auto on retry button!)
+    this.deathOverlayEl = document.createElement('div');
+    this.deathOverlayEl.className = 'pb-death-screen pb-hidden-death';
+    this.deathOverlayEl.innerHTML = `
+      <div class="pb-death-card">
+        <div class="pb-death-title">SEÑAL VITAL PERDIDA</div>
+        <div id="pb-death-sub" class="pb-death-sub">ABATIDO EN COMBATE</div>
+        <button type="button" id="pb-retry-btn" class="pb-retry-btn">↻ REINTENTAR AL INSTANTE [R]</button>
+      </div>
+    `;
+    this.deathSubEl = this.deathOverlayEl.querySelector('#pb-death-sub') as HTMLDivElement;
+    const retryBtn = this.deathOverlayEl.querySelector('#pb-retry-btn') as HTMLButtonElement;
+    retryBtn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      this.gameLoop.restartMission();
+    });
+    retryBtn.addEventListener(
+      'touchend',
+      (e) => {
+        if (e.cancelable) e.preventDefault();
+        e.stopPropagation();
+        this.gameLoop.restartMission();
+      },
+      { passive: false }
+    );
 
     // Classic DOOM Tactical Combat Status Bar
     const statusBar = document.createElement('div');
@@ -115,16 +149,16 @@ export class HudOverlay {
     statusBar.innerHTML = `
       <div class="pb-stat-cell">
         <span class="pb-stat-lbl">SALUD</span>
-        <strong id="pb-hp-val" class="pb-stat-num pb-hp-ok">85%</strong>
+        <strong id="pb-hp-val" class="pb-stat-num pb-hp-ok">100%</strong>
       </div>
       <div class="pb-stat-cell">
         <span class="pb-stat-lbl">ARMADURA</span>
-        <strong id="pb-ar-val" class="pb-stat-num pb-ar-num">25%</strong>
+        <strong id="pb-ar-val" class="pb-stat-num pb-ar-num">50%</strong>
       </div>
       <div class="pb-stat-cell pb-ammo-cell">
         <span class="pb-stat-lbl">MUNICIÓN</span>
-        <strong id="pb-am-val" class="pb-stat-num pb-am-num">60</strong>
-        <small id="pb-pool-val" class="pb-pool-txt">BAL 60 · CRT 12 · CÉL 40</small>
+        <strong id="pb-am-val" class="pb-stat-num pb-am-num">75</strong>
+        <small id="pb-pool-val" class="pb-pool-txt">BAL 75 · CRT 14 · CÉL 50</small>
       </div>
       <div class="pb-slots-cell" id="pb-slots-wrap"></div>
     `;
@@ -158,7 +192,6 @@ export class HudOverlay {
       slotsWrap.appendChild(btn);
     }
 
-    // Settings drawer
     this.settingsPanel = this.buildSettingsPanel();
 
     hud.append(
@@ -168,10 +201,9 @@ export class HudOverlay {
       this.hitmarkerEl,
       this.toastEl,
       this.promptEl,
-      statusBar,
-      this.settingsPanel
+      statusBar
     );
-    container.appendChild(hud);
+    container.append(hud, this.deathOverlayEl, this.settingsPanel);
 
     const toggleSettings = (e: Event): void => {
       e.stopPropagation();
@@ -197,24 +229,38 @@ export class HudOverlay {
     this.syncFrameHud();
   }
 
-  /** Fast per-frame sync of screen flashes, hitmarker & combat stats (dirty-checked!) */
   syncFrameHud(): void {
     const p = this.playerState;
     const fx = this.combat.screenFx;
     const wpn = this.combat.weaponState.activeWeapon;
 
-    // 1. Hitmarker visibility
-    const showHit = fx.hitmarkerTimer > 0;
+    // 1. Dramatic Death Screen Toggle
+    const showDeath = p.isDead && p.deathTimer > 0.22;
+    if (showDeath !== this.lastDeathVisible) {
+      this.lastDeathVisible = showDeath;
+      this.deathOverlayEl.classList.toggle('pb-hidden-death', !showDeath);
+      this.crosshairEl.style.opacity = showDeath ? '0' : '1';
+      if (showDeath) {
+        const killer = p.killedByText ? `ABATIDO POR ${p.killedByText}` : 'CAÍDO EN COMBATE';
+        this.deathSubEl.textContent = `${killer} • BAJAS: ${this.enemies.getKilledCount()}/${this.enemies.getTotalCount()}`;
+      }
+      this.syncModeBanner(this.input.getMode(), this.input.isPointerLocked());
+    }
+
+    // 2. Hitmarker visibility
+    const showHit = fx.hitmarkerTimer > 0 && !p.isDead;
     if (showHit !== this.lastHitmarkerVisible) {
       this.lastHitmarkerVisible = showHit;
       this.hitmarkerEl.classList.toggle('pb-hit-on', showHit);
     }
 
-    // 2. Fullscreen VFX Tint (Red Damage / Gold Pickup / Emerald BFG)
+    // 3. Directional Crimson Damage Flash / Death Tint / BFG Flash / Pickup Gold Flash
     let bgCss = '';
-    if (fx.damageFlash > 0.01) {
-      const a = Math.min(0.65, fx.damageFlash * 0.62).toFixed(3);
-      bgCss = `radial-gradient(circle, rgba(220,20,15,${(Number(a) * 0.35).toFixed(3)}) 25%, rgba(190,10,10,${a}) 100%)`;
+    if (p.isDead) {
+      const a = Math.min(0.68, 0.35 + p.deathTimer * 0.28).toFixed(3);
+      bgCss = `radial-gradient(circle, rgba(165, 8, 8, ${(Number(a) * 0.55).toFixed(3)}) 20%, rgba(95, 4, 6, ${a}) 100%)`;
+    } else if (fx.damageFlash > 0.01) {
+      bgCss = this.buildDirectionalDamageCss(fx.damageFlash, fx.damageDir);
     } else if (fx.bfgFlash > 0.01) {
       const a = Math.min(0.55, fx.bfgFlash * 0.55).toFixed(3);
       bgCss = `rgba(65, 255, 110, ${a})`;
@@ -227,7 +273,7 @@ export class HudOverlay {
       this.fxOverlayEl.style.background = bgCss || 'transparent';
     }
 
-    // 3. Health & Armor counters
+    // 4. Health & Armor counters
     if (p.health !== this.lastHealth) {
       this.lastHealth = p.health;
       this.healthValEl.textContent = `${p.health}%`;
@@ -244,7 +290,7 @@ export class HudOverlay {
       this.armorValEl.textContent = `${p.armor}%`;
     }
 
-    // 4. Active ammo & ammo pool
+    // 5. Active ammo & ammo pool
     const activeCount = getAmmoCountForWeapon(wpn, p.ammo);
     const activeStr = activeCount === null ? '∞' : String(activeCount);
     if (activeStr !== this.lastActiveAmmoStr) {
@@ -258,7 +304,7 @@ export class HudOverlay {
       this.ammoPoolEl.textContent = poolStr;
     }
 
-    // 5. Weapon slots [1..6] & top weapon badge
+    // 6. Weapon slots [1..6] & top weapon badge
     let mask = 0;
     for (const wid of ALL_WEAPON_IDS) {
       if (p.unlockedWeapons[wid]) mask |= 1 << wid;
@@ -278,10 +324,28 @@ export class HudOverlay {
     }
   }
 
+  private buildDirectionalDamageCss(intensity: number, dir: DamageDirection): string {
+    const edgeA = Math.min(0.76, intensity * 0.72).toFixed(3);
+    const coreA = (Number(edgeA) * 0.25).toFixed(3);
+
+    switch (dir) {
+      case 'left':
+        return `linear-gradient(to right, rgba(225, 16, 16, ${edgeA}) 0%, rgba(180, 12, 12, ${coreA}) 42%, transparent 75%)`;
+      case 'right':
+        return `linear-gradient(to left, rgba(225, 16, 16, ${edgeA}) 0%, rgba(180, 12, 12, ${coreA}) 42%, transparent 75%)`;
+      case 'back':
+        return `linear-gradient(to top, rgba(230, 14, 14, ${edgeA}) 0%, rgba(180, 12, 12, ${coreA}) 48%, transparent 80%)`;
+      case 'front':
+      case 'none':
+      default:
+        return `radial-gradient(circle, rgba(220, 20, 15, ${coreA}) 25%, rgba(195, 10, 10, ${edgeA}) 100%)`;
+    }
+  }
+
   updateTelemetry(t: RenderTelemetry): void {
     this.zoneEl.textContent = `PHOBOS BREACH // ${t.zoneName}`;
     const modeTag = t.resolutionMode.toUpperCase();
-    this.statsEl.textContent = `${t.fps} FPS • ${t.internalWidth}×${t.internalHeight} [${modeTag}]`;
+    this.statsEl.textContent = `${t.fps} FPS • ${t.internalWidth}×${t.internalHeight} [${modeTag}] • BAJAS ${t.enemiesKilled}/${t.enemiesTotal}`;
     this.crosshairEl.classList.toggle('pb-flash', this.playerState.muzzleFlash > 0.25);
   }
 
@@ -295,7 +359,8 @@ export class HudOverlay {
   }
 
   private syncModeBanner(mode: DeviceInputMode, locked: boolean): void {
-    const showPcPrompt = mode === 'pc' && !locked && !this.settingsOpen;
+    const showPcPrompt =
+      mode === 'pc' && !locked && !this.settingsOpen && !this.playerState.isDead;
     this.promptEl.classList.toggle('pb-hidden-prompt', !showPcPrompt);
   }
 
@@ -356,7 +421,7 @@ export class HudOverlay {
       this.settingsOpen = false;
       panel.classList.remove('pb-open');
       this.syncModeBanner(this.input.getMode(), this.input.isPointerLocked());
-      if (this.input.getMode() === 'pc') {
+      if (this.input.getMode() === 'pc' && !this.playerState.isDead) {
         this.input.requestPointerLock();
       }
     });
@@ -446,6 +511,7 @@ export class HudOverlay {
         height: 12px;
         transform: translate(-50%, -50%);
         pointer-events: none;
+        transition: opacity 0.15s ease;
       }
       .pb-crosshair::before,
       .pb-crosshair::after {
@@ -471,7 +537,6 @@ export class HudOverlay {
         background: #ffb84d;
       }
 
-      /* Crisp diagonal X hitmarker on target impact */
       .pb-hitmarker {
         position: absolute;
         left: 50%;
@@ -559,6 +624,67 @@ export class HudOverlay {
       }
       .pb-hidden-prompt {
         display: none !important;
+      }
+
+      /* Dramatic 0 HP Death Screen (mounted at root above touch zones when dead) */
+      .pb-death-screen {
+        position: absolute;
+        inset: 0;
+        z-index: 35;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        pointer-events: none;
+      }
+      .pb-hidden-death {
+        display: none !important;
+      }
+      .pb-death-card {
+        display: flex;
+        flex-direction: column;
+        align-items: center;
+        gap: 10px;
+        padding: 20px 28px;
+        max-width: 90%;
+        background: rgba(14, 5, 7, 0.88);
+        border: 2px solid rgba(255, 68, 56, 0.78);
+        border-radius: 6px;
+        box-shadow: 0 12px 38px rgba(0, 0, 0, 0.9);
+        text-align: center;
+      }
+      .pb-death-title {
+        font-size: 22px;
+        font-weight: 700;
+        letter-spacing: 2.5px;
+        color: #ff4a3d;
+        text-shadow: 0 0 12px rgba(255, 45, 30, 0.65);
+      }
+      .pb-death-sub {
+        font-size: 11.5px;
+        font-weight: 700;
+        color: #ebd5d0;
+        letter-spacing: 0.8px;
+      }
+      .pb-retry-btn {
+        margin-top: 6px;
+        padding: 11px 22px;
+        font-family: inherit;
+        font-size: 13px;
+        font-weight: 700;
+        letter-spacing: 1px;
+        color: #fff;
+        background: linear-gradient(to bottom, #c92f22, #851811);
+        border: 1.5px solid #ff8c75;
+        border-radius: 4px;
+        cursor: pointer;
+        pointer-events: auto;
+        touch-action: manipulation;
+        box-shadow: 0 4px 16px rgba(210, 35, 25, 0.5);
+      }
+      .pb-retry-btn:hover,
+      .pb-retry-btn:active {
+        filter: brightness(1.2);
+        transform: scale(0.98);
       }
 
       /* Bottom Tactical Combat Status Bar */
@@ -662,7 +788,7 @@ export class HudOverlay {
         flex-direction: column;
         gap: 12px;
         pointer-events: auto;
-        z-index: 30;
+        z-index: 36;
         box-shadow: 0 10px 30px rgba(0, 0, 0, 0.8);
       }
       .pb-settings.pb-open {
@@ -705,7 +831,6 @@ export class HudOverlay {
         cursor: pointer;
       }
 
-      /* Compact mobile layout so status bar never overlaps left joystick or right buttons */
       @media (max-width: 760px) {
         .pb-statusbar {
           gap: 6px;
@@ -729,6 +854,9 @@ export class HudOverlay {
           width: 19px;
           height: 21px;
           font-size: 10px;
+        }
+        .pb-death-title {
+          font-size: 18px;
         }
       }
 

@@ -8,6 +8,7 @@ import { HudOverlay } from './engine/hudOverlay';
 import { Player } from './engine/player';
 import { Raycaster } from './engine/raycaster';
 import { World } from './engine/world';
+import { EnemyManager } from './entities/enemyManager';
 import { InputManager } from './input/inputManager';
 
 function bootstrapPhobosBreach(): void {
@@ -32,21 +33,22 @@ function bootstrapPhobosBreach(): void {
     { passive: false }
   );
 
-  // 1. Synthesize all 64x64 pixel-art wall/floor textures, 2.5D billboards, & 6 first-person weapons
+  // 1. Synthesize all procedural 64x64 textures, 68 world/enemy sprites & 6 first-person weapons
   const textureBank = createProceduralTextureBank();
   const spriteBank = new ProceduralSpriteBank(textureBank.isLittleEndian);
   const weaponRenderer = new FirstPersonWeaponRenderer();
 
-  // 2. Initialize 32x32 Phobos Facility test map, World doors, Player physics & Combat subsystem
+  // 2. Initialize 32x32 Phobos Facility test map, World doors, Player, Enemies & Combat
   const levelMap = createPhobosTestMap();
   const world = new World(levelMap);
   const player = new Player(levelMap.spawnX, levelMap.spawnY, levelMap.spawnAngle);
-  const combat = new CombatManager(levelMap, textureBank.isLittleEndian);
+  const enemies = new EnemyManager(levelMap.enemies);
+  const combat = new CombatManager(levelMap, enemies, textureBank.isLittleEndian);
 
-  // 3. Initialize ImageData Uint32Array 2.5D Raycaster + column Z-Buffer + depth-sorted sprites
+  // 3. Initialize ImageData Uint32Array 2.5D Raycaster + Z-Buffer + depth-sorted entities
   const raycaster = new Raycaster(canvas, textureBank, spriteBank);
 
-  // 4. Initialize hybrid PC (Pointer Lock + Drag Fallback + WASD) & Mobile (Multi-touch) input
+  // 4. Initialize untouched hybrid PC (Pointer Lock + Drag Fallback) & Mobile (Multi-touch) input
   const inputManager = new InputManager(canvas, appContainer);
 
   // 5. Wire decoupled deltaTime GameLoop + dynamic resolution scaler + tactical Combat HUD
@@ -55,6 +57,7 @@ function bootstrapPhobosBreach(): void {
     canvas,
     world,
     player,
+    enemies,
     combat,
     raycaster,
     weaponRenderer,
@@ -66,7 +69,7 @@ function bootstrapPhobosBreach(): void {
     }
   );
 
-  hud = new HudOverlay(appContainer, inputManager, gameLoop, player.state, combat);
+  hud = new HudOverlay(appContainer, inputManager, gameLoop, player.state, combat, enemies);
 
   gameLoop.start();
 }

@@ -8,7 +8,6 @@ const FRICTION = 13.5;
 const PLAYER_RADIUS = 0.27;
 const BASE_EYE_Z = 0.5;
 
-// Cardinal offsets first, then diagonal offsets to eliminate internal wall-seam snagging
 const COLLISION_NEIGHBORS: readonly [number, number][] = [
   [1, 0],
   [-1, 0],
@@ -24,7 +23,15 @@ export class Player {
   readonly state: PlayerState;
 
   constructor(spawnX: number, spawnY: number, spawnAngle: number) {
-    this.state = {
+    this.state = this.createFreshState(spawnX, spawnY, spawnAngle);
+  }
+
+  reset(spawnX: number, spawnY: number, spawnAngle: number): void {
+    Object.assign(this.state, this.createFreshState(spawnX, spawnY, spawnAngle));
+  }
+
+  private createFreshState(spawnX: number, spawnY: number, spawnAngle: number): PlayerState {
+    return {
       x: spawnX,
       y: spawnY,
       eyeZ: BASE_EYE_Z,
@@ -36,14 +43,14 @@ export class Player {
       bobPhase: 0,
       bobAmplitude: 0,
       fovBoost: 0,
-      health: 85, // Starts at 85 so medkits near spawn can be tested immediately!
+      health: 100,
       maxHealth: 100,
-      armor: 25,
+      armor: 50,
       maxArmor: 200,
       ammo: {
-        bullets: 60,
-        shells: 12,
-        cells: 40,
+        bullets: 75,
+        shells: 14,
+        cells: 50,
         maxBullets: 200,
         maxShells: 50,
         maxCells: 300
@@ -59,14 +66,16 @@ export class Player {
       activeWeaponSlot: WeaponId.PISTOL,
       muzzleFlash: 0,
       shakeAngleOffset: 0,
-      shakeZOffset: 0
+      shakeZOffset: 0,
+      isDead: false,
+      deathTimer: 0,
+      deathTiltRad: 0,
+      killerX: null,
+      killerY: null,
+      killedByText: ''
     };
   }
 
-  /**
-   * Advances player movement, inertia, circle-vs-grid sliding collision, head-bob,
-   * and world door/terminal interaction.
-   */
   update(
     dt: number,
     input: InputSnapshot,
@@ -74,6 +83,34 @@ export class Player {
     resolveExtraCollisions?: (state: PlayerState) => void
   ): string | null {
     const s = this.state;
+
+    // Dramatic 0 HP Death Collapse: camera falls to floor, tilts sideways & faces killer!
+    if (s.isDead) {
+      s.deathTimer += dt;
+      const drop = Math.max(0, 1 - FRICTION * dt);
+      s.velX *= drop;
+      s.velY *= drop;
+      s.x += s.velX * dt;
+      s.y += s.velY * dt;
+      this.resolveSlidingCollisions(world);
+
+      // Collapse eye height onto floor (z = 0.13) and roll camera ~13 degrees
+      s.eyeZ += (0.13 - s.eyeZ) * Math.min(1, dt * 5.2);
+      s.deathTiltRad += (0.225 - s.deathTiltRad) * Math.min(1, dt * 4.5);
+      s.fovBoost *= Math.max(0, 1 - dt * 8);
+      s.muzzleFlash = 0;
+
+      // Turn dying gaze smoothly toward the attacker (classic DOOM death cam!)
+      if (s.killerX !== null && s.killerY !== null) {
+        const targetAng = Math.atan2(s.killerY - s.y, s.killerX - s.x);
+        let diff = targetAng - s.angle;
+        while (diff > Math.PI) diff -= Math.PI * 2;
+        while (diff < -Math.PI) diff += Math.PI * 2;
+        s.angle += diff * Math.min(1, dt * 3.8);
+      }
+      return null;
+    }
+
     let hudMessage: string | null = null;
 
     // 1. Horizontal camera yaw rotation
@@ -81,7 +118,7 @@ export class Player {
     if (s.angle > Math.PI) s.angle -= Math.PI * 2;
     else if (s.angle < -Math.PI) s.angle += Math.PI * 2;
 
-    // 2. Wish velocity in world space from forward + strafe input
+    // 2. Wish velocity in world space
     const cosA = Math.cos(s.angle);
     const sinA = Math.sin(s.angle);
     const rightX = -sinA;
@@ -94,7 +131,7 @@ export class Player {
     const wishVelX = (cosA * input.moveForward + rightX * input.moveStrafe) * maxSpeed;
     const wishVelY = (sinA * input.moveForward + rightY * input.moveStrafe) * maxSpeed;
 
-    // 3. Light inertia: accelerate toward wish velocity or apply ground friction
+    // 3. Light inertia
     if (inputMag > 0.01) {
       const accelBlend = Math.min(1, ACCELERATION * dt);
       s.velX += (wishVelX - s.velX) * accelBlend;
@@ -109,7 +146,7 @@ export class Player {
       }
     }
 
-    // 4. Integrate position and solve smooth circle-vs-AABB sliding collision (+ barrel collision)
+    // 4. Integrate position and solve smooth sliding wall + entity collisions
     s.x += s.velX * dt;
     s.y += s.velY * dt;
     resolveExtraCollisions?.(s);
@@ -132,10 +169,8 @@ export class Player {
     const targetFovBoost = s.isSprinting && groundSpeed > WALK_SPEED * 0.85 ? 0.065 : 0;
     s.fovBoost += (targetFovBoost - s.fovBoost) * Math.min(1, dt * 10);
 
-    // 6. Decay muzzle flash intensity
     s.muzzleFlash = Math.max(0, s.muzzleFlash - dt * 11.0);
 
-    // 7. Interactive environment trigger ([E] on PC / [USAR] on Mobile)
     if (input.interactJustPressed) {
       const interactMsg = world.interact(s.x, s.y, s.angle);
       if (interactMsg) {

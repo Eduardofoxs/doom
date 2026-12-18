@@ -1,14 +1,19 @@
 import { World } from '../engine/world';
+import { ENEMY_SPECS } from '../entities/enemyDefs';
+import { EnemyAttackCallbacks, EnemyManager } from '../entities/enemyManager';
 import {
   BarrelEntity,
   BillboardSprite,
+  DamageDirection,
   DynamicLight,
+  EnemyEntity,
   InputSnapshot,
   LevelMap,
   PickupEntity,
   PickupKind,
   PlayerState,
   ProjectileEntity,
+  ProjectileKind,
   ScreenFxState,
   SpriteId,
   TextureId,
@@ -27,11 +32,12 @@ import {
 const PICKUP_RADIUS = 0.68;
 const BARREL_RADIUS = 0.31;
 const BARREL_INITIAL_HP = 30;
-const BARREL_SPLASH_RADIUS = 4.35;
-const BARREL_MAX_DAMAGE = 96;
+const BARREL_SPLASH_RADIUS = 4.45;
+const BARREL_MAX_ENEMY_DAMAGE = 120;
+const BARREL_MAX_PLAYER_DAMAGE = 68;
 const BFG_CHARGE_DURATION = 0.38;
 
-interface transientPointLight {
+interface TransientPointLight {
   x: number;
   y: number;
   radius: number;
@@ -41,22 +47,24 @@ interface transientPointLight {
 }
 
 export class CombatManager {
-  readonly weaponState: WeaponRuntimeState;
+  weaponState: WeaponRuntimeState;
   readonly particles: ParticleSystem25D;
   readonly screenFx: ScreenFxState;
+  private readonly enemies: EnemyManager;
 
   private readonly pickups: PickupEntity[] = [];
   private readonly barrels: BarrelEntity[] = [];
   private readonly projectiles: ProjectileEntity[] = [];
-  private readonly transientLights: transientPointLight[] = [];
+  private readonly transientLights: TransientPointLight[] = [];
 
-  // Preallocated render outputs updated every frame
   private readonly frameBillboards: BillboardSprite[] = [];
   private readonly frameLights: DynamicLight[] = [];
 
   private nextProjId = 1;
+  private nextPickupId = 1;
 
-  constructor(map: LevelMap, isLittleEndian: boolean) {
+  constructor(map: LevelMap, enemies: EnemyManager, isLittleEndian: boolean) {
+    this.enemies = enemies;
     this.weaponState = createInitialWeaponRuntime(WeaponId.PISTOL);
     this.particles = new ParticleSystem25D(isLittleEndian);
     this.screenFx = {
@@ -64,21 +72,36 @@ export class CombatManager {
       shakeMagnitude: 0,
       pickupFlash: 0,
       damageFlash: 0,
+      damageDir: 'none',
       bfgFlash: 0,
       hitmarkerTimer: 0
     };
 
+    this.reset(map);
+  }
+
+  /** Resets all weapons, pickups, barrels, projectiles & VFX for instant mission retry */
+  reset(map: LevelMap): void {
+    this.weaponState = createInitialWeaponRuntime(WeaponId.PISTOL);
+    this.particles.clear();
+    this.projectiles.length = 0;
+    this.transientLights.length = 0;
+    this.pickups.length = 0;
+    this.barrels.length = 0;
+    this.nextProjId = 1;
+    this.nextPickupId = 1;
+
+    this.screenFx.shakeTimer = 0;
+    this.screenFx.shakeMagnitude = 0;
+    this.screenFx.pickupFlash = 0;
+    this.screenFx.damageFlash = 0;
+    this.screenFx.damageDir = 'none';
+    this.screenFx.bfgFlash = 0;
+    this.screenFx.hitmarkerTimer = 0;
+
     for (let i = 0; i < map.pickups.length; i++) {
       const p = map.pickups[i];
-      this.pickups.push({
-        id: i + 1,
-        x: p.x,
-        y: p.y,
-        kind: p.kind,
-        spriteId: this.pickupKindToSprite(p.kind),
-        collected: false,
-        bobSeed: i * 1.37
-      });
+      this.spawnDroppedPickup(p.x, p.y, p.kind);
     }
 
     for (let i = 0; i < map.barrels.length; i++) {
@@ -104,8 +127,14 @@ export class CombatManager {
     return this.frameLights;
   }
 
-  /** Prevents player from walking through intact toxic barrels */
-  resolveBarrelCollisions(player: PlayerState): void {
+  getBarrels(): readonly BarrelEntity[] {
+    return this.barrels;
+  }
+
+  /** Prevents player from walking through intact toxic barrels or living enemies */
+  resolveEntityCollisions(player: PlayerState): void {
+    if (player.isDead) return;
+
     const minDist = player.radius + BARREL_RADIUS;
     const minDistSq = minDist * minDist;
 
@@ -131,9 +160,11 @@ export class CombatManager {
         }
       }
     }
+
+    this.enemies.resolvePlayerEnemyCollisions(player);
   }
 
-  /** Main combat tick: weapons, firing, projectiles, pickups, barrels, particles & screen FX */
+  /** Main combat & AI tick */
   update(
     dt: number,
     elapsedSeconds: number,
@@ -143,33 +174,73 @@ export class CombatManager {
   ): string | null {
     let toastMessage: string | null = null;
 
-    // 1. Collect floating pickups
-    const pickupMsg = this.updatePickups(player);
-    if (pickupMsg) toastMessage = pickupMsg;
+    if (!player.isDead) {
+      // 1. Collect floating pickups
+      const pickupMsg = this.updatePickups(player);
+      if (pickupMsg) toastMessage = pickupMsg;
 
-    // 2. Weapon selection & lower/raise animation
-    const switchMsg = this.updateWeaponSelection(dt, input, player);
-    if (switchMsg && !toastMessage) toastMessage = switchMsg;
+      // 2. Weapon selection & lower/raise animation
+      const switchMsg = this.updateWeaponSelection(dt, input, player);
+      if (switchMsg && !toastMessage) toastMessage = switchMsg;
 
-    // 3. Weapon firing, cooldowns, recoil, pump, chaingun heat & BFG charge
-    const fireMsg = this.updateWeaponFiring(dt, input, player, world);
-    if (fireMsg && !toastMessage) toastMessage = fireMsg;
+      // 3. Weapon firing, cooldowns, recoil, pump, chaingun heat & BFG charge
+      const fireMsg = this.updateWeaponFiring(dt, input, player, world);
+      if (fireMsg && !toastMessage) toastMessage = fireMsg;
+    } else {
+      // Lower weapon smoothly out of view when player collapses at 0 HP
+      this.weaponState.switchOffset = Math.min(1, this.weaponState.switchOffset + dt * 4.5);
+      this.weaponState.muzzleTimer = 0;
+      this.weaponState.sawCutting = false;
+      this.weaponState.bfgCharging = false;
+    }
 
-    // 4. Advance flying 2.5D projectiles (Plasma & BFG-X)
-    this.updateProjectiles(dt, player, world);
+    // 4. Advance Enemy AI State Machines (IDLE, ALERT, CHASE, ATTACK, PAIN, DEAD)
+    const enemyCallbacks: EnemyAttackCallbacks = {
+      onEnemyHitscan: (attacker, angle, damage, attackerName) => {
+        this.fireEnemyHitscan(attacker, angle, damage, attackerName, player, world);
+      },
+      onEnemyProjectile: (attacker, kind, angle, speed, damage) => {
+        this.spawnEnemyProjectile(attacker, kind, angle, speed, damage);
+      },
+      onEnemyMeleePlayer: (attacker, damage, attackerName) => {
+        this.applyPlayerDamage(player, damage, attacker.x, attacker.y, 2.8, attackerName);
+      },
+      onSpawnBloodBurst: (x, y, z, color, count) => {
+        this.particles.spawnBloodSplatter(x, y, z, color, count);
+      },
+      onDropPickup: (x, y, kind) => {
+        this.spawnDroppedPickup(x, y, kind);
+      }
+    };
+    this.enemies.update(dt, elapsedSeconds, player, this.barrels, world, enemyCallbacks);
 
-    // 5. Advance barrels & chain-reaction explosions
-    const barrelMsg = this.updateBarrels(dt, player, world);
-    if (barrelMsg) toastMessage = barrelMsg;
+    // 5. Advance flying 2.5D projectiles (Player Plasma/BFG + Enemy Fireballs/Orbs/Bolts)
+    this.updateProjectiles(dt, player, world, enemyCallbacks);
 
-    // 6. Advance 2.5D particles & transient dynamic lights
+    // 6. Advance barrels & chain-reaction explosions (damaging enemies, barrels & player)
+    this.updateBarrels(dt, player, world, enemyCallbacks);
+
+    // 7. Advance 2.5D particles & transient dynamic lights
     this.particles.update(dt);
     this.updateScreenFxAndLights(dt, elapsedSeconds, player);
 
-    // 7. Assemble visible billboards & active dynamic lights for Raycaster
-    this.rebuildRenderQueues(elapsedSeconds, player);
+    // 8. Assemble visible billboards & active dynamic lights for Raycaster
+    this.rebuildRenderQueues(elapsedSeconds);
 
     return toastMessage;
+  }
+
+  private spawnDroppedPickup(x: number, y: number, kind: PickupKind): void {
+    const id = this.nextPickupId++;
+    this.pickups.push({
+      id,
+      x,
+      y,
+      kind,
+      spriteId: this.pickupKindToSprite(kind),
+      collected: false,
+      bobSeed: id * 1.37
+    });
   }
 
   private updateWeaponSelection(
@@ -180,7 +251,6 @@ export class CombatManager {
     const ws = this.weaponState;
     let msg: string | null = null;
 
-    // Direct slot request (Keys 1..6 or HUD tap)
     if (input.weaponSlotSelect !== null) {
       const target = input.weaponSlotSelect as WeaponId;
       if (ALL_WEAPON_IDS.includes(target)) {
@@ -191,7 +261,6 @@ export class CombatManager {
         }
       }
     } else if (input.weaponCycleDelta !== 0) {
-      // Cycle through unlocked weapons (Mouse wheel / Q / Mobile Prev & Next buttons)
       const dir = input.weaponCycleDelta > 0 ? 1 : -1;
       const baseWeapon = ws.pendingWeapon ?? ws.activeWeapon;
       let idx = ALL_WEAPON_IDS.indexOf(baseWeapon);
@@ -205,7 +274,6 @@ export class CombatManager {
       }
     }
 
-    // Smooth lower -> swap -> raise transition
     const switchSpeed = 5.4;
     if (ws.switchPhase === 'lowering') {
       ws.switchOffset += switchSpeed * dt;
@@ -239,9 +307,7 @@ export class CombatManager {
     if (!player.unlockedWeapons[target]) return;
 
     ws.pendingWeapon = target;
-    if (ws.switchPhase === 'raising') {
-      ws.switchPhase = 'lowering';
-    } else if (ws.switchPhase === 'ready') {
+    if (ws.switchPhase === 'ready' || ws.switchPhase === 'raising') {
       ws.switchPhase = 'lowering';
     }
   }
@@ -276,14 +342,12 @@ export class CombatManager {
     ws.muzzleTimer = Math.max(0, ws.muzzleTimer - dt);
     ws.recoil = Math.max(0, ws.recoil - dt * 4.5);
 
-    // Shotgun pump progress animation between 0.55s and 0.12s of cooldown
     if (ws.activeWeapon === WeaponId.SHOTGUN && ws.cooldownTimer > 0.08 && ws.muzzleTimer <= 0) {
       ws.pumpProgress = Math.min(1, ws.cooldownTimer / (spec.fireInterval * 0.72));
     } else {
       ws.pumpProgress = 0;
     }
 
-    // Chainsaw ambient motor hum
     if (ws.activeWeapon === WeaponId.CHAINSAW) {
       ws.sawBuzzPhase += dt * (input.fireHeld ? 2.6 : 1.0);
       if (!input.fireHeld) ws.sawCutting = false;
@@ -291,7 +355,6 @@ export class CombatManager {
       ws.sawCutting = false;
     }
 
-    // Chaingun passive thermal cooling when not firing
     const wantFire = input.fireJustPressed || (spec.automatic && input.fireHeld);
     if (ws.activeWeapon !== WeaponId.CHAINGUN || !wantFire) {
       ws.heat = Math.max(0, ws.heat - dt * 0.42);
@@ -299,13 +362,12 @@ export class CombatManager {
 
     if (ws.switchPhase !== 'ready') return null;
 
-    // Handle BFG-X reactor pre-fire charge sequence
     if (ws.bfgCharging) {
       ws.bfgChargeTimer -= dt;
       this.addShake(0.18, 0.05);
       if (ws.bfgChargeTimer <= 0) {
         ws.bfgCharging = false;
-        this.dischargeBfg(player);
+        this.dischargeBfg(player, world);
       }
       return null;
     }
@@ -319,21 +381,28 @@ export class CombatManager {
       return null;
     }
 
-    // Start BFG-X charge before consuming & firing
     if (spec.id === WeaponId.BFG) {
       consumeAmmo(spec, player.ammo);
       ws.bfgCharging = true;
       ws.bfgChargeTimer = BFG_CHARGE_DURATION;
       ws.cooldownTimer = spec.fireInterval;
+      this.enemies.alertBySound(player.x, player.y, 12, world);
       return null;
     }
 
-    // Standard fire execution
     consumeAmmo(spec, player.ammo);
     ws.cooldownTimer = spec.fireInterval;
     ws.muzzleTimer = spec.id === WeaponId.CHAINSAW ? 0.05 : 0.075;
     ws.recoil = Math.min(1.25, spec.recoilKick);
     player.muzzleFlash = 1.0;
+
+    // Alert nearby IDLE enemies by gunfire sound!
+    this.enemies.alertBySound(
+      player.x,
+      player.y,
+      spec.id === WeaponId.CHAINSAW ? 7.5 : 16.5,
+      world
+    );
 
     if (spec.id === WeaponId.CHAINGUN) {
       ws.spinPhase = (ws.spinPhase + 0.34) % 1;
@@ -343,7 +412,7 @@ export class CombatManager {
     let madeChainsawContact = false;
 
     if (spec.id === WeaponId.PLASMA) {
-      this.spawnProjectile('plasma', player, spec.spreadRad);
+      this.spawnPlayerProjectile('plasma', player, spec.spreadRad);
       this.spawnTransientLight(
         player.x + Math.cos(player.angle) * 0.4,
         player.y + Math.sin(player.angle) * 0.4,
@@ -352,18 +421,27 @@ export class CombatManager {
         0.09
       );
     } else {
-      // Hitscan weapons: Chainsaw melee, Pistol, 7-pellet Shotgun, Rotary Chaingun
+      const knockForce =
+        spec.id === WeaponId.SHOTGUN
+          ? 2.2
+          : spec.id === WeaponId.PISTOL
+            ? 2.5
+            : spec.id === WeaponId.CHAINGUN
+              ? 1.75
+              : 1.35;
+
       for (let p = 0; p < spec.pellets; p++) {
         const heatSpread = spec.id === WeaponId.CHAINGUN ? ws.heat * 0.025 : 0;
         const yawOffset = (Math.random() - 0.5) * 2 * (spec.spreadRad + heatSpread);
         const hitZOffset = (Math.random() - 0.5) * (spec.pellets > 1 ? 0.14 : 0.03);
-        const hitSomething = this.fireHitscanRay(
+        const hitSomething = this.firePlayerHitscanRay(
           player.x,
           player.y,
           player.angle + yawOffset,
           0.48 + hitZOffset,
           spec.range,
           spec.damage,
+          knockForce,
           world
         );
         if (hitSomething) madeChainsawContact = true;
@@ -390,7 +468,7 @@ export class CombatManager {
     return null;
   }
 
-  private dischargeBfg(player: PlayerState): void {
+  private dischargeBfg(player: PlayerState, world: World): void {
     const spec = WEAPON_SPECS[WeaponId.BFG];
     const ws = this.weaponState;
     ws.muzzleTimer = 0.18;
@@ -399,7 +477,8 @@ export class CombatManager {
     this.screenFx.bfgFlash = 0.45;
     this.addShake(spec.screenShake, 0.28);
 
-    this.spawnProjectile('bfg', player, 0);
+    this.enemies.alertBySound(player.x, player.y, 22, world);
+    this.spawnPlayerProjectile('bfg', player, 0);
     this.spawnTransientLight(
       player.x + Math.cos(player.angle) * 0.5,
       player.y + Math.sin(player.angle) * 0.5,
@@ -409,7 +488,7 @@ export class CombatManager {
     );
   }
 
-  private spawnProjectile(
+  private spawnPlayerProjectile(
     kind: 'plasma' | 'bfg',
     player: PlayerState,
     spreadRad: number
@@ -422,43 +501,69 @@ export class CombatManager {
     this.projectiles.push({
       id: this.nextProjId++,
       kind,
+      owner: 'player',
       x: player.x + cosA * 0.38,
       y: player.y + sinA * 0.38,
       z: 0.45,
       vx: cosA * speed,
       vy: sinA * speed,
-      radius: kind === 'plasma' ? 0.14 : 0.32,
+      radius: kind === 'plasma' ? 0.15 : 0.34,
       directDamage: kind === 'plasma' ? 36 : 320,
-      splashRadius: kind === 'plasma' ? 0 : 7.8,
-      splashDamage: kind === 'plasma' ? 0 : 240,
+      splashRadius: kind === 'plasma' ? 0 : 8.4,
+      splashDamage: kind === 'plasma' ? 0 : 280,
+      trailTimer: 0,
+      alive: true
+    });
+  }
+
+  private spawnEnemyProjectile(
+    attacker: EnemyEntity,
+    kind: ProjectileKind,
+    angle: number,
+    speed: number,
+    damage: number
+  ): void {
+    const cosA = Math.cos(angle);
+    const sinA = Math.sin(angle);
+    this.projectiles.push({
+      id: this.nextProjId++,
+      kind,
+      owner: attacker.id,
+      ownerArchetype: attacker.archetype,
+      x: attacker.x + cosA * (attacker.radius + 0.15),
+      y: attacker.y + sinA * (attacker.radius + 0.15),
+      z: 0.44 + attacker.zOffset,
+      vx: cosA * speed,
+      vy: sinA * speed,
+      radius: 0.16,
+      directDamage: damage,
+      splashRadius: 0,
+      splashDamage: 0,
       trailTimer: 0,
       alive: true
     });
   }
 
   /**
-   * Traces a single hitscan ray against solid walls/doors (passing through GRATE_WALL!)
-   * and intact explosive barrels. Returns true if anything within range was struck.
+   * Player hitscan ray testing solid walls/doors, intact Barrels, AND living Enemies.
    */
-  private fireHitscanRay(
+  private firePlayerHitscanRay(
     startX: number,
     startY: number,
     angle: number,
     impactZ: number,
     maxRange: number,
     damage: number,
+    knockForce: number,
     world: World
   ): boolean {
     const dirX = Math.cos(angle);
     const dirY = Math.sin(angle);
 
-    // 1. Find closest solid wall / closed door distance via DDA
     const wallHit = this.traceWallRay(startX, startY, dirX, dirY, maxRange, world);
+    let bestDist = wallHit.hit ? wallHit.dist : maxRange;
 
-    // 2. Check ray-circle intersection against all intact barrels closer than wallHit.dist
     let bestBarrel: BarrelEntity | null = null;
-    let bestBarrelDist = wallHit.hit ? wallHit.dist : maxRange;
-
     for (let i = 0; i < this.barrels.length; i++) {
       const b = this.barrels[i];
       if (b.status !== 'intact' && b.status !== 'detonating') continue;
@@ -466,22 +571,60 @@ export class CombatManager {
       const toX = b.x - startX;
       const toY = b.y - startY;
       const proj = toX * dirX + toY * dirY;
-      if (proj < 0 || proj > bestBarrelDist) continue;
+      if (proj < 0 || proj > bestDist) continue;
 
       const perpSq = toX * toX + toY * toY - proj * proj;
       const hitR = b.radius + 0.08;
       if (perpSq <= hitR * hitR) {
         const hitDist = Math.max(0.05, proj - Math.sqrt(hitR * hitR - perpSq));
-        if (hitDist < bestBarrelDist) {
-          bestBarrelDist = hitDist;
+        if (hitDist < bestDist) {
+          bestDist = hitDist;
           bestBarrel = b;
         }
       }
     }
 
+    let bestEnemy: EnemyEntity | null = null;
+    const enemyList = this.enemies.enemies;
+    for (let i = 0; i < enemyList.length; i++) {
+      const e = enemyList[i];
+      if (e.aiState === 'DEAD') continue;
+
+      const toX = e.x - startX;
+      const toY = e.y - startY;
+      const proj = toX * dirX + toY * dirY;
+      if (proj < 0 || proj > bestDist) continue;
+
+      const perpSq = toX * toX + toY * toY - proj * proj;
+      const hitR = e.radius + 0.1;
+      if (perpSq <= hitR * hitR) {
+        const hitDist = Math.max(0.05, proj - Math.sqrt(hitR * hitR - perpSq));
+        if (hitDist < bestDist) {
+          bestDist = hitDist;
+          bestEnemy = e;
+          bestBarrel = null; // Enemy is closer than barrel!
+        }
+      }
+    }
+
+    if (bestEnemy) {
+      const hx = startX + dirX * bestDist;
+      const hy = startY + dirY * bestDist;
+      const spec = ENEMY_SPECS[bestEnemy.archetype];
+      this.particles.spawnBloodSplatter(hx, hy, impactZ + bestEnemy.zOffset, spec.bloodColor, 10);
+
+      this.enemies.damageEnemy(bestEnemy, damage, dirX, dirY, knockForce, 'player', {
+        onSpawnBloodBurst: (x, y, z, col, cnt) =>
+          this.particles.spawnBloodSplatter(x, y, z, col, cnt),
+        onDropPickup: (x, y, kind) => this.spawnDroppedPickup(x, y, kind)
+      });
+      this.screenFx.hitmarkerTimer = 0.14;
+      return true;
+    }
+
     if (bestBarrel) {
-      const hx = startX + dirX * bestBarrelDist;
-      const hy = startY + dirY * bestBarrelDist;
+      const hx = startX + dirX * bestDist;
+      const hy = startY + dirY * bestDist;
       this.particles.spawnBarrelHit(hx, hy, impactZ);
       this.damageBarrel(bestBarrel, damage, false);
       this.screenFx.hitmarkerTimer = 0.14;
@@ -500,6 +643,116 @@ export class CombatManager {
     }
 
     return false;
+  }
+
+  /**
+   * Enemy Trooper hitscan shot: can hit walls, barrels, OTHER enemies (triggering Infighting!), or the Player!
+   */
+  private fireEnemyHitscan(
+    attacker: EnemyEntity,
+    angle: number,
+    damage: number,
+    attackerName: string,
+    player: PlayerState,
+    world: World
+  ): void {
+    const dirX = Math.cos(angle);
+    const dirY = Math.sin(angle);
+    const maxRange = 22;
+
+    this.spawnTransientLight(
+      attacker.x + dirX * 0.25,
+      attacker.y + dirY * 0.25,
+      4.5,
+      8,
+      0.08
+    );
+
+    const wallHit = this.traceWallRay(attacker.x, attacker.y, dirX, dirY, maxRange, world);
+    let bestDist = wallHit.hit ? wallHit.dist : maxRange;
+    let hitType: 'wall' | 'player' | 'enemy' | 'barrel' = wallHit.hit ? 'wall' : 'wall';
+    let hitEnemy: EnemyEntity | null = null;
+    let hitBarrel: BarrelEntity | null = null;
+
+    // Check player hit
+    if (!player.isDead) {
+      const toPX = player.x - attacker.x;
+      const toPY = player.y - attacker.y;
+      const proj = toPX * dirX + toPY * dirY;
+      if (proj > 0 && proj < bestDist) {
+        const perpSq = toPX * toPX + toPY * toPY - proj * proj;
+        const pRad = player.radius + 0.08;
+        if (perpSq <= pRad * pRad) {
+          bestDist = Math.max(0.05, proj - Math.sqrt(pRad * pRad - perpSq));
+          hitType = 'player';
+        }
+      }
+    }
+
+    // Check other enemies along ray (stray Trooper bullets spark Infighting!)
+    const list = this.enemies.enemies;
+    for (let i = 0; i < list.length; i++) {
+      const other = list[i];
+      if (other.id === attacker.id || other.aiState === 'DEAD') continue;
+      const toX = other.x - attacker.x;
+      const toY = other.y - attacker.y;
+      const proj = toX * dirX + toY * dirY;
+      if (proj > 0 && proj < bestDist) {
+        const perpSq = toX * toX + toY * toY - proj * proj;
+        const eRad = other.radius + 0.06;
+        if (perpSq <= eRad * eRad) {
+          bestDist = Math.max(0.05, proj - Math.sqrt(eRad * eRad - perpSq));
+          hitType = 'enemy';
+          hitEnemy = other;
+        }
+      }
+    }
+
+    // Check barrels along ray
+    for (let i = 0; i < this.barrels.length; i++) {
+      const b = this.barrels[i];
+      if (b.status !== 'intact') continue;
+      const toX = b.x - attacker.x;
+      const toY = b.y - attacker.y;
+      const proj = toX * dirX + toY * dirY;
+      if (proj > 0 && proj < bestDist) {
+        const perpSq = toX * toX + toY * toY - proj * proj;
+        if (perpSq <= b.radius * b.radius) {
+          bestDist = Math.max(0.05, proj - Math.sqrt(b.radius * b.radius - perpSq));
+          hitType = 'barrel';
+          hitBarrel = b;
+        }
+      }
+    }
+
+    if (hitType === 'player') {
+      this.applyPlayerDamage(player, damage, attacker.x, attacker.y, 1.5, attackerName);
+    } else if (hitType === 'enemy' && hitEnemy) {
+      const spec = ENEMY_SPECS[hitEnemy.archetype];
+      this.particles.spawnBloodSplatter(
+        attacker.x + dirX * bestDist,
+        attacker.y + dirY * bestDist,
+        0.45,
+        spec.bloodColor,
+        8
+      );
+      this.enemies.damageEnemy(hitEnemy, damage, dirX, dirY, 1.8, attacker, {
+        onSpawnBloodBurst: (x, y, z, col, cnt) =>
+          this.particles.spawnBloodSplatter(x, y, z, col, cnt),
+        onDropPickup: (x, y, kind) => this.spawnDroppedPickup(x, y, kind)
+      });
+    } else if (hitType === 'barrel' && hitBarrel) {
+      this.particles.spawnBarrelHit(hitBarrel.x, hitBarrel.y, 0.42);
+      this.damageBarrel(hitBarrel, damage, false);
+    } else if (wallHit.hit) {
+      this.particles.spawnWallImpact(
+        wallHit.x,
+        wallHit.y,
+        0.48,
+        wallHit.normX,
+        wallHit.normY
+      );
+    }
   }
 
   private traceWallRay(
@@ -554,7 +807,6 @@ export class CombatManager {
 
       const idx = (mapY << map.widthShift) + mapX;
       const wallId = map.wallGrid[idx];
-      // Bullets & plasma pass through empty cells AND see-through steel grates!
       if (wallId === TextureId.NONE || wallId === TextureId.GRATE_WALL) continue;
 
       if (wallId === TextureId.ARMORED_DOOR) {
@@ -595,7 +847,14 @@ export class CombatManager {
     return { hit: false, dist: maxDist, x: 0, y: 0, normX: 0, normY: 0 };
   }
 
-  private updateProjectiles(dt: number, player: PlayerState, world: World): void {
+  private updateProjectiles(
+    dt: number,
+    player: PlayerState,
+    world: World,
+    enemyCb: Pick<EnemyAttackCallbacks, 'onSpawnBloodBurst' | 'onDropPickup'>
+  ): void {
+    const enemyList = this.enemies.enemies;
+
     for (let i = this.projectiles.length - 1; i >= 0; i--) {
       const p = this.projectiles[i];
       if (!p.alive) {
@@ -603,7 +862,10 @@ export class CombatManager {
         continue;
       }
 
-      // Sub-step movement to prevent high-speed tunneling through walls or barrels
+      const speed = Math.hypot(p.vx, p.vy) || 1;
+      const dirX = p.vx / speed;
+      const dirY = p.vy / speed;
+
       const subSteps = 3;
       const subDt = dt / subSteps;
       let impacted = false;
@@ -612,7 +874,64 @@ export class CombatManager {
         p.x += p.vx * subDt;
         p.y += p.vy * subDt;
 
-        // Check barrel collision
+        // 1. Enemy projectile vs Player
+        if (p.owner !== 'player' && !player.isDead) {
+          const dx = p.x - player.x;
+          const dy = p.y - player.y;
+          const hitR = p.radius + player.radius;
+          if (dx * dx + dy * dy <= hitR * hitR) {
+            const srcEnemy = this.enemies.getEnemyById(p.owner);
+            const killerName = srcEnemy
+              ? ENEMY_SPECS[srcEnemy.archetype].displayName
+              : 'PROYECTIL HOSTIL';
+            this.applyPlayerDamage(
+              player,
+              p.directDamage,
+              srcEnemy ? srcEnemy.x : p.x - dirX,
+              srcEnemy ? srcEnemy.y : p.y - dirY,
+              2.6,
+              killerName
+            );
+            impacted = true;
+            break;
+          }
+        }
+
+        // 2. Projectile vs Living Enemies (Player Plasma/BFG OR Rival Enemy Infighting!)
+        for (let eIdx = 0; eIdx < enemyList.length; eIdx++) {
+          const e = enemyList[eIdx];
+          if (e.aiState === 'DEAD') continue;
+          if (p.owner === e.id) continue; // Don't hit self on launch
+
+          const dx = p.x - e.x;
+          const dy = p.y - e.y;
+          const hitR = p.radius + e.radius;
+          if (dx * dx + dy * dy <= hitR * hitR) {
+            const attacker =
+              p.owner === 'player' ? 'player' : (this.enemies.getEnemyById(p.owner) ?? 'barrel');
+
+            const spec = ENEMY_SPECS[e.archetype];
+            this.particles.spawnBloodSplatter(p.x, p.y, p.z, spec.bloodColor, 11);
+            this.enemies.damageEnemy(
+              e,
+              p.directDamage,
+              dirX,
+              dirY,
+              p.kind === 'bfg' ? 7.5 : 2.6,
+              attacker,
+              enemyCb
+            );
+
+            if (p.owner === 'player') {
+              this.screenFx.hitmarkerTimer = 0.16;
+            }
+            impacted = true;
+            break;
+          }
+        }
+        if (impacted) break;
+
+        // 3. Projectile vs Intact Barrels
         for (let bIdx = 0; bIdx < this.barrels.length; bIdx++) {
           const b = this.barrels[bIdx];
           if (b.status !== 'intact' && b.status !== 'detonating') continue;
@@ -621,14 +940,16 @@ export class CombatManager {
           const hitR = p.radius + b.radius;
           if (dx * dx + dy * dy <= hitR * hitR) {
             this.damageBarrel(b, p.directDamage, false);
-            this.screenFx.hitmarkerTimer = 0.16;
+            if (p.owner === 'player') {
+              this.screenFx.hitmarkerTimer = 0.16;
+            }
             impacted = true;
             break;
           }
         }
         if (impacted) break;
 
-        // Check solid wall collision (projectiles pass through GRATE_WALL bars!)
+        // 4. Projectile vs Solid Walls / Closed Doors
         if (this.isSolidForProjectile(p.x, p.y, world)) {
           impacted = true;
           break;
@@ -640,17 +961,32 @@ export class CombatManager {
         if (p.kind === 'plasma') {
           this.particles.spawnPlasmaImpact(p.x, p.y, p.z);
           this.spawnTransientLight(p.x, p.y, 4.2, 10, 0.14);
-        } else {
-          // Catastrophic BFG-X detonation + emerald ambient flash + area devastation
+        } else if (p.kind === 'bfg') {
+          // Catastrophic BFG-X detonation: obliterates enemies & barrels in wide AoE!
           this.particles.spawnBfgNova(p.x, p.y, p.z);
-          this.spawnTransientLight(p.x, p.y, 13.0, 20, 0.45);
+          this.spawnTransientLight(p.x, p.y, 13.5, 20, 0.45);
           this.screenFx.bfgFlash = 0.85;
 
           const distToPlayer = Math.hypot(player.x - p.x, player.y - p.y);
           const shake = Math.max(0.45, 1.35 * (1 - Math.min(1, distToPlayer / 18)));
           this.addShake(shake, 0.42);
 
-          // Devastating BFG-X splash damage across all barrels in blast zone
+          // Damage all Enemies within BFG-X blast radius
+          for (let eIdx = 0; eIdx < enemyList.length; eIdx++) {
+            const e = enemyList[eIdx];
+            if (e.aiState === 'DEAD') continue;
+            const d = Math.hypot(e.x - p.x, e.y - p.y);
+            if (d <= p.splashRadius) {
+              const falloff = 1 - (d / p.splashRadius) * 0.6;
+              const dmg = p.splashDamage * falloff;
+              const kx = d > 0.01 ? (e.x - p.x) / d : dirX;
+              const ky = d > 0.01 ? (e.y - p.y) / d : dirY;
+              this.enemies.damageEnemy(e, dmg, kx, ky, 8.5 * falloff, 'player', enemyCb);
+              this.screenFx.hitmarkerTimer = 0.24;
+            }
+          }
+
+          // Detonate all Barrels within BFG-X blast radius
           for (let bIdx = 0; bIdx < this.barrels.length; bIdx++) {
             const b = this.barrels[bIdx];
             if (b.status !== 'intact') continue;
@@ -658,23 +994,31 @@ export class CombatManager {
             if (d <= p.splashRadius) {
               const dmg = p.splashDamage * (1 - (d / p.splashRadius) * 0.65);
               this.damageBarrel(b, dmg, true, d * 0.015);
-              this.screenFx.hitmarkerTimer = 0.22;
+              this.screenFx.hitmarkerTimer = 0.24;
             }
           }
+        } else {
+          // Enemy fireball / astral orb / hell bolt impact
+          this.particles.spawnEnemyProjImpact(p.x, p.y, p.z, p.kind);
+          this.spawnTransientLight(p.x, p.y, 3.8, 9, 0.14);
         }
+
         this.projectiles.splice(i, 1);
         continue;
       }
 
-      // Emit luminous 2.5D energy trail motes
+      // Emit 2.5D projectile trails
       p.trailTimer -= dt;
       if (p.trailTimer <= 0) {
         if (p.kind === 'plasma') {
           p.trailTimer = 0.016;
           this.particles.spawnPlasmaTrail(p.x, p.y, p.z);
-        } else {
+        } else if (p.kind === 'bfg') {
           p.trailTimer = 0.022;
           this.particles.spawnBfgTrail(p.x, p.y, p.z);
+        } else {
+          p.trailTimer = 0.024;
+          this.particles.spawnEnemyProjTrail(p.x, p.y, p.z, p.kind);
         }
       }
     }
@@ -711,8 +1055,13 @@ export class CombatManager {
     }
   }
 
-  private updateBarrels(dt: number, player: PlayerState, world: World): string | null {
-    let playerResetMsg: string | null = null;
+  private updateBarrels(
+    dt: number,
+    player: PlayerState,
+    world: World,
+    enemyCb: Pick<EnemyAttackCallbacks, 'onSpawnBloodBurst' | 'onDropPickup'>
+  ): void {
+    const enemyList = this.enemies.enemies;
 
     for (let i = 0; i < this.barrels.length; i++) {
       const b = this.barrels[i];
@@ -723,37 +1072,50 @@ export class CombatManager {
       if (b.status === 'detonating') {
         b.timer -= dt;
         if (b.timer <= 0) {
-          // BOOM! Detonate barrel & trigger shockwave chain reaction!
           b.status = 'exploding';
           b.timer = 0;
           this.particles.spawnBarrelExplosion(b.x, b.y);
-          this.spawnTransientLight(b.x, b.y, 9.2, 16, 0.36);
+          this.spawnTransientLight(b.x, b.y, 9.4, 16, 0.36);
+          this.enemies.alertBySound(b.x, b.y, 19.5, world);
 
-          // Screen shake proportional to proximity
           const playerDist = Math.hypot(player.x - b.x, player.y - b.y);
           if (playerDist < 14) {
             const prox = 1 - playerDist / 14;
-            this.addShake(0.3 + prox * 0.95, 0.32);
+            this.addShake(0.32 + prox * 0.95, 0.32);
           }
 
-          // Splash damage & knockback to Player
-          if (playerDist < BARREL_SPLASH_RADIUS) {
+          // 1. Splash damage to Player
+          if (!player.isDead && playerDist < BARREL_SPLASH_RADIUS) {
             const falloff = 1 - playerDist / BARREL_SPLASH_RADIUS;
-            const rawDmg = Math.round(BARREL_MAX_DAMAGE * falloff * 0.72);
+            const rawDmg = Math.round(BARREL_MAX_PLAYER_DAMAGE * falloff);
             if (rawDmg > 0) {
-              const diedMsg = this.applyPlayerDamage(
+              this.applyPlayerDamage(
                 player,
                 rawDmg,
                 b.x,
                 b.y,
-                falloff * 3.8,
-                world
+                falloff * 4.0,
+                'BARRIL RADIACTIVO'
               );
-              if (diedMsg) playerResetMsg = diedMsg;
             }
           }
 
-          // Chain-reaction splash damage to neighboring barrels!
+          // 2. Splash damage & heavy knockback to all nearby Enemies!
+          for (let eIdx = 0; eIdx < enemyList.length; eIdx++) {
+            const e = enemyList[eIdx];
+            if (e.aiState === 'DEAD') continue;
+            const ed = Math.hypot(e.x - b.x, e.y - b.y);
+            if (ed < BARREL_SPLASH_RADIUS) {
+              const falloff = 1 - ed / BARREL_SPLASH_RADIUS;
+              const dmg = BARREL_MAX_ENEMY_DAMAGE * falloff;
+              const kx = ed > 0.01 ? (e.x - b.x) / ed : 1;
+              const ky = ed > 0.01 ? (e.y - b.y) / ed : 0;
+              this.enemies.damageEnemy(e, dmg, kx, ky, 7.6 * falloff, 'barrel', enemyCb);
+              this.screenFx.hitmarkerTimer = 0.2;
+            }
+          }
+
+          // 3. Chain-reaction splash to neighboring Barrels!
           for (let j = 0; j < this.barrels.length; j++) {
             if (i === j) continue;
             const other = this.barrels[j];
@@ -761,7 +1123,7 @@ export class CombatManager {
             const dist = Math.hypot(other.x - b.x, other.y - b.y);
             if (dist < BARREL_SPLASH_RADIUS) {
               const falloff = 1 - dist / BARREL_SPLASH_RADIUS;
-              const splashDmg = BARREL_MAX_DAMAGE * falloff * 1.15;
+              const splashDmg = BARREL_MAX_ENEMY_DAMAGE * falloff;
               this.damageBarrel(other, splashDmg, true, 0.08 + dist * 0.028);
             }
           }
@@ -773,30 +1135,51 @@ export class CombatManager {
         }
       }
     }
-
-    return playerResetMsg;
   }
 
-  private applyPlayerDamage(
+  /**
+   * Real Player Health & Armor Damage System:
+   * - Armor absorbs 55% (standard) to 64% (Mega-Armor >100) of incoming damage
+   * - Computes directional red hit flash ('front' | 'left' | 'right' | 'back') & screen shake
+   * - Triggers dramatic 0 HP death collapse when health reaches 0
+   */
+  applyPlayerDamage(
     player: PlayerState,
     amount: number,
     srcX: number,
     srcY: number,
     knockback: number,
-    world: World
-  ): string | null {
-    // Classic DOOM Armor absorption: armor absorbs 50% of incoming damage
+    killerName: string
+  ): void {
+    if (player.isDead || amount <= 0) return;
+
     let healthDmg = amount;
     if (player.armor > 0) {
-      const absorbed = Math.min(player.armor, Math.ceil(amount * 0.5));
+      const absorbRatio = player.armor > 100 ? 0.64 : 0.55;
+      const absorbed = Math.min(player.armor, Math.ceil(amount * absorbRatio));
       player.armor -= absorbed;
-      healthDmg -= absorbed;
+      healthDmg = Math.max(1, amount - absorbed);
     }
 
-    player.health -= healthDmg;
-    this.screenFx.damageFlash = Math.min(1, this.screenFx.damageFlash + 0.35 + amount * 0.012);
+    player.health = Math.max(0, player.health - healthDmg);
 
-    // Physical shockwave pushback
+    // Compute directional hit indicator relative to player facing yaw
+    const toSrcAngle = Math.atan2(srcY - player.y, srcX - player.x);
+    let rel = toSrcAngle - player.angle;
+    while (rel > Math.PI) rel -= Math.PI * 2;
+    while (rel < -Math.PI) rel += Math.PI * 2;
+
+    let dir: DamageDirection = 'front';
+    if (Math.abs(rel) <= 0.78) dir = 'front';
+    else if (rel > 0.78 && rel < 2.35) dir = 'right';
+    else if (rel < -0.78 && rel > -2.35) dir = 'left';
+    else dir = 'back';
+
+    this.screenFx.damageDir = dir;
+    this.screenFx.damageFlash = Math.min(1, this.screenFx.damageFlash + 0.42 + amount * 0.015);
+    this.addShake(Math.min(0.95, 0.25 + amount * 0.018), 0.22);
+
+    // Knockback impulse away from attacker
     const dx = player.x - srcX;
     const dy = player.y - srcY;
     const d = Math.hypot(dx, dy);
@@ -805,18 +1188,16 @@ export class CombatManager {
       player.velY += (dy / d) * knockback;
     }
 
-    // Emergency UAC combat revival if player blows themselves up testing barrels
     if (player.health <= 0) {
-      player.health = 100;
-      player.armor = 50;
-      player.x = world.map.spawnX;
-      player.y = world.map.spawnY;
-      player.velX = 0;
-      player.velY = 0;
-      this.screenFx.damageFlash = 0.95;
-      return 'TRAUMA CRÍTICO // REANIMACIÓN MÉDICA UAC ACTIVADA';
+      player.health = 0;
+      player.isDead = true;
+      player.deathTimer = 0;
+      player.killerX = srcX;
+      player.killerY = srcY;
+      player.killedByText = killerName;
+      this.screenFx.damageFlash = 1.0;
+      this.addShake(0.85, 0.35);
     }
-    return null;
   }
 
   private updatePickups(player: PlayerState): string | null {
@@ -866,8 +1247,8 @@ export class CombatManager {
 
       case 'ammo_bullets':
         if (ammo.bullets >= ammo.maxBullets) return null;
-        ammo.bullets = Math.min(ammo.maxBullets, ammo.bullets + 25);
-        return 'CAJA DE MUNICIÓN (+25 BALAS)';
+        ammo.bullets = Math.min(ammo.maxBullets, ammo.bullets + 15);
+        return 'MUNICIÓN RECOGIDA (+15 BALAS)';
 
       case 'ammo_shells':
         if (ammo.shells >= ammo.maxShells) return null;
@@ -968,7 +1349,11 @@ export class CombatManager {
   ): void {
     const fx = this.screenFx;
     fx.pickupFlash = Math.max(0, fx.pickupFlash - dt * 2.1);
-    fx.damageFlash = Math.max(0, fx.damageFlash - dt * 1.9);
+    if (!player.isDead) {
+      fx.damageFlash = Math.max(0, fx.damageFlash - dt * 1.9);
+    } else {
+      fx.damageFlash = Math.max(0.55, fx.damageFlash - dt * 0.4);
+    }
     fx.bfgFlash = Math.max(0, fx.bfgFlash - dt * 1.6);
     fx.hitmarkerTimer = Math.max(0, fx.hitmarkerTimer - dt);
 
@@ -993,7 +1378,7 @@ export class CombatManager {
     }
   }
 
-  private rebuildRenderQueues(elapsedSeconds: number, _player: PlayerState): void {
+  private rebuildRenderQueues(elapsedSeconds: number): void {
     this.frameBillboards.length = 0;
     this.frameLights.length = 0;
 
@@ -1010,7 +1395,7 @@ export class CombatManager {
         scale: isWeapon ? 0.72 : 0.58,
         spriteId: p.spriteId,
         fullBright: isWeapon,
-        tintWhite: false
+        tintMode: 'none'
       });
     }
 
@@ -1034,7 +1419,7 @@ export class CombatManager {
           scale: 1.05 + stage * 0.14,
           spriteId: expSprite,
           fullBright: true,
-          tintWhite: false
+          tintMode: 'none'
         });
       } else {
         this.frameBillboards.push({
@@ -1044,35 +1429,72 @@ export class CombatManager {
           scale: 0.78,
           spriteId: idleBarrelSprite,
           fullBright: false,
-          tintWhite: b.hitFlashTimer > 0 || b.status === 'detonating'
+          tintMode: b.hitFlashTimer > 0 || b.status === 'detonating' ? 'white' : 'none'
         });
       }
     }
 
-    // 3. Flying 2.5D Energy Projectiles + dynamic traveling corridor lights!
+    // 3. All 5 Enemy Archetypes (living monsters + persistent floor corpses!)
+    this.enemies.appendRenderEntities(this.frameBillboards, this.frameLights);
+
+    // 4. Flying 2.5D Projectiles (Player Plasma/BFG + Enemy Fireballs/Astral Orbs/Hell Bolts)
     for (let i = 0; i < this.projectiles.length; i++) {
       const pr = this.projectiles[i];
       if (!pr.alive) continue;
-      const isBfg = pr.kind === 'bfg';
+
+      let spriteId = SpriteId.PROJ_PLASMA;
+      let scale = 0.42;
+      let lightRad = 4.2;
+      let lightInt = 7;
+
+      switch (pr.kind) {
+        case 'bfg':
+          spriteId = SpriteId.PROJ_BFG;
+          scale = 0.74;
+          lightRad = 8.8;
+          lightInt = 14;
+          break;
+        case 'imp_fireball':
+          spriteId = SpriteId.PROJ_IMP_FIREBALL;
+          scale = 0.46;
+          lightRad = 4.5;
+          lightInt = 8;
+          break;
+        case 'spectre_orb':
+          spriteId = SpriteId.PROJ_SPECTRE_ORB;
+          scale = 0.5;
+          lightRad = 4.8;
+          lightInt = 9;
+          break;
+        case 'hell_bolt':
+          spriteId = SpriteId.PROJ_HELL_BOLT;
+          scale = 0.52;
+          lightRad = 5.2;
+          lightInt = 10;
+          break;
+        case 'plasma':
+          break;
+      }
+
       this.frameBillboards.push({
         x: pr.x,
         y: pr.y,
-        zOffset: isBfg ? 0.14 : 0.25,
-        scale: isBfg ? 0.72 : 0.42,
-        spriteId: isBfg ? SpriteId.PROJ_BFG : SpriteId.PROJ_PLASMA,
+        zOffset: Math.max(0.08, pr.z - scale * 0.42),
+        scale,
+        spriteId,
         fullBright: true,
-        tintWhite: false
+        tintMode: 'none'
       });
 
       this.frameLights.push({
         x: pr.x,
         y: pr.y,
-        radius: isBfg ? 8.5 : 4.2,
-        intensity: isBfg ? 14 : 7
+        radius: lightRad,
+        intensity: lightInt
       });
     }
 
-    // 4. Transient muzzle flash & barrel explosion dynamic lights
+    // 5. Transient muzzle flash & barrel explosion dynamic lights
     for (let i = 0; i < this.transientLights.length; i++) {
       const l = this.transientLights[i];
       const fade = Math.max(0, l.life / l.maxLife);

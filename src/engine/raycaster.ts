@@ -38,6 +38,7 @@ export class Raycaster {
   private readonly sprites: ProceduralSpriteBank;
   private readonly packedFogColor: number;
   private readonly packedWhiteHit: number;
+  private readonly packedRedHit: number;
 
   private width = 0;
   private height = 0;
@@ -85,6 +86,9 @@ export class Raycaster {
       ? ((255 << 24) | (fc.b << 16) | (fc.g << 8) | fc.r) >>> 0
       : ((fc.r << 24) | (fc.g << 16) | (fc.b << 8) | 255) >>> 0;
     this.packedWhiteHit = 0xffffffff;
+    this.packedRedHit = textures.isLittleEndian
+      ? ((255 << 24) | (55 << 16) | (55 << 8) | 255) >>> 0
+      : ((255 << 24) | (55 << 16) | (55 << 8) | 255) >>> 0;
 
     for (let i = 0; i < MAX_DEPTH_ITEMS; i++) {
       this.depthPool.push({ kind: DepthItemKind.SPRITE, depth: 0, index: 0, tx: 0 });
@@ -528,6 +532,16 @@ export class Raycaster {
 
     // Flush pixel buffer to canvas
     this.ctx.putImageData(this.imageData, 0, 0);
+
+    // Apply dramatic camera roll/tilt when player falls at 0 HP
+    if (Math.abs(player.deathTiltRad) > 0.002) {
+      this.ctx.save();
+      this.ctx.translate(w * 0.5, h * 0.5);
+      this.ctx.rotate(player.deathTiltRad);
+      this.ctx.scale(1.18, 1.18);
+      this.ctx.drawImage(this.ctx.canvas, -w * 0.5, -h * 0.5);
+      this.ctx.restore();
+    }
   }
 
   private renderDepthSortedEntities(
@@ -696,7 +710,12 @@ export class Raycaster {
 
         const shaded = frame.shaded[lightLevel];
         const stepFp = ((TEX_SIZE * 65536) / spriteSize) | 0;
-        const tintWhite = sp.tintWhite;
+        const tintColor =
+          sp.tintMode === 'white'
+            ? this.packedWhiteHit
+            : sp.tintMode === 'red'
+              ? this.packedRedHit
+              : 0;
 
         for (let stripe = drawStartX; stripe <= drawEndX; stripe++) {
           if (ty >= zBuf[stripe]) continue;
@@ -707,12 +726,12 @@ export class Raycaster {
           let texPosFp = ((drawStartY - vTopExact) * stepFp) | 0;
           let pixIdx = drawStartY * w + stripe;
 
-          if (tintWhite) {
+          if (tintColor !== 0) {
             for (let y = drawStartY; y <= drawEndY; y++) {
               const texY = (texPosFp >>> 16) & TEX_MASK;
               texPosFp += stepFp;
               if (shaded[(texY << TEX_SHIFT) + texX] !== 0) {
-                buf[pixIdx] = this.packedWhiteHit;
+                buf[pixIdx] = tintColor;
               }
               pixIdx += w;
             }

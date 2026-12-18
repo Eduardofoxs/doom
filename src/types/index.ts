@@ -1,6 +1,6 @@
 /**
- * PHOBOS BREACH - Core Type Contracts (Phase 1 + Phase 2 Combat & VFX)
- * Strict modular types shared across engine, assets, combat, and input subsystems.
+ * PHOBOS BREACH - Core Type Contracts (Phase 1 + Phase 2 Combat + Phase 3 Enemies & AI)
+ * Strict modular types shared across engine, assets, combat, entities, and input subsystems.
  */
 
 export const TEX_SIZE = 64;
@@ -26,6 +26,12 @@ export enum TextureId {
   CEIL_TECH = 14
 }
 
+/**
+ * 2.5D World Sprite IDs:
+ * 0..19: Environment, Pickups & Player Projectiles
+ * 20..22: Enemy Projectiles (Fireball, Astral Plasma, Hellfire Bolt)
+ * 23..67: 5 Enemy Archetypes x 9 animation frames each (45 frames)
+ */
 export enum SpriteId {
   BARREL_IDLE_0 = 0,
   BARREL_IDLE_1 = 1,
@@ -46,7 +52,89 @@ export enum SpriteId {
   WPN_PLASMA = 16,
   WPN_BFG = 17,
   PROJ_PLASMA = 18,
-  PROJ_BFG = 19
+  PROJ_BFG = 19,
+
+  // Enemy 2.5D Projectiles
+  PROJ_IMP_FIREBALL = 20,
+  PROJ_SPECTRE_ORB = 21,
+  PROJ_HELL_BOLT = 22,
+
+  // Base index for procedural enemy sprite blocks (9 frames per archetype)
+  ENEMY_SPRITE_BASE = 23
+}
+
+export const enum EnemyAnimOffset {
+  IDLE = 0,
+  WALK_0 = 1,
+  WALK_1 = 2,
+  ATK_WINDUP = 3,
+  ATK_FIRE = 4,
+  PAIN = 5,
+  DEATH_0 = 6,
+  DEATH_1 = 7,
+  CORPSE = 8
+}
+
+export const ENEMY_FRAMES_PER_ARCHETYPE = 9;
+
+export type EnemyArchetype = 'trooper' | 'imp' | 'demon' | 'spectre' | 'hellknight';
+
+export type EnemyAiState = 'IDLE' | 'ALERT' | 'CHASE' | 'ATTACK' | 'PAIN' | 'DEAD';
+
+export interface EnemyArchetypeSpec {
+  archetype: EnemyArchetype;
+  displayName: string;
+  spriteBlockIndex: number; // 0..4
+  maxHp: number;
+  speed: number;
+  radius: number;
+  scale: number;
+  floating: boolean;
+  painChance: number; // 0..1 probability of entering PAIN state on hit
+  painDuration: number;
+  meleeRange: number;
+  meleeDamage: number;
+  attackRange: number;
+  rangedDamage: number;
+  windupSec: number;
+  recoverSec: number;
+  cooldownSec: number;
+  bloodColor: 'red' | 'violet' | 'green';
+  dropsPickup: PickupKind | null;
+}
+
+export interface MapEnemySpawn {
+  x: number;
+  y: number;
+  archetype: EnemyArchetype;
+  angle?: number;
+}
+
+export interface EnemyEntity {
+  id: number;
+  archetype: EnemyArchetype;
+  x: number;
+  y: number;
+  /** Vertical world offset (used by floating Spectre / Cacodemon) */
+  zOffset: number;
+  velX: number;
+  velY: number;
+  angle: number;
+  hp: number;
+  maxHp: number;
+  radius: number;
+  aiState: EnemyAiState;
+  stateTimer: number;
+  attackCooldown: number;
+  /** Tracks whether the strike has already been emitted during current ATTACK state */
+  attackDidFire: boolean;
+  walkCycle: number;
+  painFlashTimer: number;
+  painTint: 'white' | 'red';
+  /** If non-null, this enemy is infighting against another enemy ID instead of the player! */
+  targetEnemyId: number | null;
+  losCheckCooldown: number;
+  aiSeed: number;
 }
 
 export enum WeaponId {
@@ -75,7 +163,6 @@ export interface WeaponSpec {
   shortName: string;
   ammoType: AmmoType;
   ammoPerShot: number;
-  /** Minimum seconds between shots */
   fireInterval: number;
   automatic: boolean;
   damage: number;
@@ -94,32 +181,22 @@ export interface WeaponRuntimeState {
   activeWeapon: WeaponId;
   pendingWeapon: WeaponId | null;
   switchPhase: WeaponSwitchPhase;
-  /** 0.0 = raised & ready, 1.0 = fully lowered off-screen */
   switchOffset: number;
   cooldownTimer: number;
-  /** Visual muzzle flash timer in seconds */
   muzzleTimer: number;
-  /** Visual recoil kick (0..1) */
   recoil: number;
-  /** Shotgun pump animation timer (0..1) */
   pumpProgress: number;
-  /** Chaingun barrel rotation phase & thermal heat (0..1) */
   spinPhase: number;
   heat: number;
-  /** Chainsaw melee buzz vibration & active contact flag */
   sawBuzzPhase: number;
   sawCutting: boolean;
-  /** BFG-X pre-fire charge progress (0 = idle, >0 charging up to discharge) */
   bfgChargeTimer: number;
   bfgCharging: boolean;
 }
 
 export interface TextureFrame {
-  /** Raw packed 32-bit pixels (64x64). 0 indicates transparent texel. */
   raw: Uint32Array;
-  /** Per-texel emissive intensity (0..255) that resists distance fog & sector darkness. */
   emissive: Uint8Array;
-  /** Precomputed 32 light/fog levels (each 64x64 Uint32Array) for O(1) inner-loop rendering. */
   shaded: Uint32Array[];
 }
 
@@ -199,16 +276,23 @@ export interface BarrelEntity {
   radius: number;
   hp: number;
   status: BarrelStatus;
-  /** Used for chain-reaction delay or explosion animation progress */
   timer: number;
   hitFlashTimer: number;
 }
 
-export type ProjectileKind = 'plasma' | 'bfg';
+export type ProjectileKind =
+  | 'plasma'
+  | 'bfg'
+  | 'imp_fireball'
+  | 'spectre_orb'
+  | 'hell_bolt';
 
 export interface ProjectileEntity {
   id: number;
   kind: ProjectileKind;
+  /** 'player' or numeric EnemyEntity.id (enables Infighting between different archetypes!) */
+  owner: 'player' | number;
+  ownerArchetype?: EnemyArchetype;
   x: number;
   y: number;
   z: number;
@@ -226,13 +310,11 @@ export interface Particle25D {
   active: boolean;
   x: number;
   y: number;
-  /** Vertical world height (0.0 floor .. 1.0 ceiling) */
   z: number;
   vx: number;
   vy: number;
   vz: number;
   gravity: number;
-  /** Apparent world size (e.g. 0.03 .. 0.16) */
   size: number;
   color: number;
   fullBright: boolean;
@@ -244,29 +326,31 @@ export interface DynamicLight {
   x: number;
   y: number;
   radius: number;
-  /** Extra light levels added at center (0..18) */
   intensity: number;
 }
+
+export type SpriteTintMode = 'none' | 'white' | 'red';
 
 export interface BillboardSprite {
   x: number;
   y: number;
-  /** Vertical offset in world units (0 = resting on floor, >0 floating/centered) */
   zOffset: number;
   scale: number;
   spriteId: SpriteId;
   fullBright: boolean;
-  /** White impact flash highlight when damaged */
-  tintWhite: boolean;
+  tintMode: SpriteTintMode;
 }
+
+export type DamageDirection = 'none' | 'front' | 'left' | 'right' | 'back';
 
 export interface ScreenFxState {
   shakeTimer: number;
   shakeMagnitude: number;
-  pickupFlash: number; // 0..1 golden flash
-  damageFlash: number; // 0..1 red flash
-  bfgFlash: number; // 0..1 emerald ambient flash
-  hitmarkerTimer: number; // >0 shows crosshair hitmarker
+  pickupFlash: number;
+  damageFlash: number;
+  damageDir: DamageDirection;
+  bfgFlash: number;
+  hitmarkerTimer: number;
 }
 
 export interface LevelMap {
@@ -283,6 +367,7 @@ export interface LevelMap {
   spawnAngle: number;
   pickups: MapPickupSpawn[];
   barrels: MapBarrelSpawn[];
+  enemies: MapEnemySpawn[];
 }
 
 export interface PlayerState {
@@ -305,9 +390,16 @@ export interface PlayerState {
   unlockedWeapons: Record<WeaponId, boolean>;
   activeWeaponSlot: WeaponId;
   muzzleFlash: number;
-  /** Camera screen-shake offsets computed each frame */
   shakeAngleOffset: number;
   shakeZOffset: number;
+  /** Dramatic 0 HP death state */
+  isDead: boolean;
+  deathTimer: number;
+  /** Roll tilt angle in radians during death collapse */
+  deathTiltRad: number;
+  killerX: number | null;
+  killerY: number | null;
+  killedByText: string;
 }
 
 export type DeviceInputMode = 'pc' | 'touch';
@@ -340,4 +432,6 @@ export interface RenderTelemetry {
   resolutionScale: number;
   resolutionMode: ResolutionMode;
   zoneName: string;
+  enemiesKilled: number;
+  enemiesTotal: number;
 }

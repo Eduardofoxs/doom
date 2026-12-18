@@ -1,4 +1,14 @@
-import { LIGHT_LEVELS, SpriteId, TEX_SIZE, TextureFrame } from '../types';
+import {
+  ENEMY_FRAMES_PER_ARCHETYPE,
+  LIGHT_LEVELS,
+  SpriteId,
+  TEX_SIZE,
+  TextureFrame
+} from '../types';
+import {
+  generateAllEnemySprites,
+  generateEnemyProjectileSprites
+} from './enemySprites';
 
 const FOG_COLOR = { r: 10, g: 7, b: 12 };
 
@@ -442,7 +452,7 @@ export class ProceduralSpriteBank {
   private readonly frames: TextureFrame[];
 
   constructor(isLittleEndian: boolean) {
-    this.frames = new Array(20);
+    this.frames = new Array(SpriteId.ENEMY_SPRITE_BASE + 5 * ENEMY_FRAMES_PER_ARCHETYPE);
     this.frames[SpriteId.BARREL_IDLE_0] = makeBarrelIdle(isLittleEndian, 0);
     this.frames[SpriteId.BARREL_IDLE_1] = makeBarrelIdle(isLittleEndian, 1);
     this.frames[SpriteId.BARREL_EXP_0] = makeBarrelExplosion(isLittleEndian, 0);
@@ -467,6 +477,18 @@ export class ProceduralSpriteBank {
 
     this.frames[SpriteId.PROJ_PLASMA] = makePlasmaProjectile(isLittleEndian);
     this.frames[SpriteId.PROJ_BFG] = makeBfgProjectile(isLittleEndian);
+
+    // Enemy 2.5D projectiles
+    const enemyProjs = generateEnemyProjectileSprites(isLittleEndian);
+    this.frames[SpriteId.PROJ_IMP_FIREBALL] = enemyProjs.impFireball;
+    this.frames[SpriteId.PROJ_SPECTRE_ORB] = enemyProjs.spectreOrb;
+    this.frames[SpriteId.PROJ_HELL_BOLT] = enemyProjs.hellBolt;
+
+    // 5 Enemy Archetypes x 9 animation frames
+    const enemyFrames = generateAllEnemySprites(isLittleEndian);
+    for (let i = 0; i < enemyFrames.length; i++) {
+      this.frames[SpriteId.ENEMY_SPRITE_BASE + i] = enemyFrames[i];
+    }
   }
 
   getFrame(id: SpriteId): TextureFrame {
