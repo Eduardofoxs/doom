@@ -1,4 +1,5 @@
 import { FirstPersonWeaponRenderer } from '../assets/weaponSprites';
+import { ProceduralSoundEngine } from '../audio/soundEngine';
 import { CombatManager } from '../combat/combatManager';
 import { EnemyManager } from '../entities/enemyManager';
 import { InputManager } from '../input/inputManager';
@@ -7,7 +8,16 @@ import {
   CampaignVictorySummary,
   SectorStatsSummary
 } from '../levels/campaignManager';
-import { InteractionFocus, LevelMap, RenderTelemetry, ResolutionMode, TerminalLog, WeaponId } from '../types';
+import {
+  DifficultyLevel,
+  InteractionFocus,
+  LevelMap,
+  RenderTelemetry,
+  ResolutionMode,
+  TerminalLog,
+  WeaponId
+} from '../types';
+import { DIFFICULTY_PROFILES, SavedCampaignState, SaveSystem } from '../ui/saveSystem';
 import { AutomapOverlay } from './automapRenderer';
 import { Player } from './player';
 import { Raycaster } from './raycaster';
@@ -33,6 +43,8 @@ export interface GameLoopCallbacks {
   ) => void;
   onCampaignVictory?: (
     summary: CampaignVictorySummary,
+    finalScore: number,
+    isNewRecord: boolean,
     onNewCampaign: () => void
   ) => void;
   onHideModals?: () => void;
@@ -49,11 +61,14 @@ export class GameLoop {
   private readonly weaponRenderer: FirstPersonWeaponRenderer;
   private readonly automap: AutomapOverlay;
   private readonly input: InputManager;
+  private readonly sound: ProceduralSoundEngine;
   private readonly callbacks: GameLoopCallbacks;
 
   private running = false;
+  private paused = false;
   private pausedForTransition = false;
   private pendingNextSectorAction: (() => void) | null = null;
+  private difficulty: DifficultyLevel;
 
   private rafId = 0;
   private lastTimestamp = 0;
@@ -79,6 +94,7 @@ export class GameLoop {
     weaponRenderer: FirstPersonWeaponRenderer,
     automap: AutomapOverlay,
     input: InputManager,
+    sound: ProceduralSoundEngine,
     callbacks: GameLoopCallbacks = {}
   ) {
     this.canvas = canvas;
@@ -91,10 +107,11 @@ export class GameLoop {
     this.weaponRenderer = weaponRenderer;
     this.automap = automap;
     this.input = input;
+    this.sound = sound;
     this.callbacks = callbacks;
     this.resolutionMode = input.getSettings().resolutionScaleMode;
-
-    this.campaign.saveSectorCheckpoint(this.player.state);
+    this.difficulty = SaveSystem.getPreferredDifficulty();
+    this.applyDifficultyProfile(this.difficulty);
 
     this.applyViewportResolution();
     window.addEventListener('resize', () => this.applyViewportResolution());
@@ -102,8 +119,10 @@ export class GameLoop {
       setTimeout(() => this.applyViewportResolution(), 60);
     });
 
-    // Global tactical hotkeys: [Tab / M] Automap, [R] Instant Retry on Death, [Enter / Space] Advance Intermission
+    // Global tactical hotkeys (active ONLY while gameplay session is running and unpaused)
     window.addEventListener('keydown', (e) => {
+      if (!this.running || this.paused) return;
+
       if (e.code === 'Tab' || e.code === 'KeyM') {
         e.preventDefault();
         if (!this.pausedForTransition && !this.player.state.isDead) {
@@ -132,10 +151,178 @@ export class GameLoop {
     });
   }
 
+  setDifficulty(diff: DifficultyLevel): void {
+    this.difficulty = diff;
+    this.applyDifficultyProfile(diff);
+  }
+
+  getDifficulty(): DifficultyLevel {
+    return this.difficulty;
+  }
+
+  private applyDifficultyProfile(diff: DifficultyLevel): void {
+    const profile = DIFFICULTY_PROFILES[diff] ?? DIFFICULTY_PROFILES.veteran;
+    this.enemies.setDifficulty(profile);
+    this.combat.setDifficulty(profile);
+  }
+
+  isRunning(): boolean {
+    return this.running;
+  }
+
+  isPaused(): boolean {
+    return this.paused;
+  }
+
+  isPausedForTransition(): boolean {
+    return this.pausedForTransition;
+  }
+
+  setPaused(paused: boolean): void {
+    this.paused = paused;
+    this.lastTimestamp = performance.now();
+  }
+
+  /** Launches a brand-new 4-sector campaign from Sector 01 */
+  launchNewCampaign(difficulty: DifficultyLevel): void {
+    this.setDifficulty(difficulty);
+    this.paused = false;
+    this.pausedForTransition = false;
+    this.pendingNextSectorAction = null;
+    this.automap.setOpen(false);
+    this.sound.clearTransientSfxTimers();
+
+    const firstMap = this.campaign.resetWholeCampaign();
+    this.world.loadMap(firstMap);
+    this.player.reset(firstMap.spawnX, firstMap.spawnY, firstMap.spawnAngle);
+    this.campaign.saveSectorCheckpoint(this.player.state);
+    this.enemies.reset(firstMap.enemies);
+    this.combat.reset(firstMap, this.player.state.activeWeaponSlot);
+
+    this.persistCampaignSave();
+    this.syncSectorMusic();
+    this.ensureLoopRunning();
+
+    this.callbacks.onFrameHudSync?.(null);
+    this.callbacks.onHudMessage?.(this.campaign.getCurrentNarrative().introBanner);
+    this.callbacks.onTerminalLog?.({
+      title: 'PROTOCOLO DE EMERGENCIA // BRECHA DE FOBOS',
+      body: this.campaign.getIntroText()
+    });
+  }
+
+  /** Resumes a saved campaign from localStorage */
+  launchContinuedCampaign(saved: SavedCampaignState): void {
+    this.setDifficulty(saved.difficulty);
+    this.paused = false;
+    this.pausedForTransition = false;
+    this.pendingNextSectorAction = null;
+    this.automap.setOpen(false);
+    this.sound.clearTransientSfxTimers();
+
+    const targetMap = this.campaign.restoreSavedCampaign(saved, this.player.state);
+    this.world.loadMap(targetMap);
+    this.enemies.reset(targetMap.enemies);
+    this.combat.reset(targetMap, this.player.state.activeWeaponSlot);
+
+    this.syncSectorMusic();
+    this.ensureLoopRunning();
+
+    this.callbacks.onFrameHudSync?.(null);
+    this.callbacks.onHudMessage?.(
+      `REANUDANDO ${this.campaign.getCurrentNarrative().code} — ${this.campaign.getCurrentNarrative().title}`
+    );
+  }
+
+  /** Launches any unlocked sector directly from Main Menu Level Select */
+  launchSelectedLevel(levelIndex: number, difficulty: DifficultyLevel): void {
+    this.setDifficulty(difficulty);
+    this.paused = false;
+    this.pausedForTransition = false;
+    this.pendingNextSectorAction = null;
+    this.automap.setOpen(false);
+    this.sound.clearTransientSfxTimers();
+
+    const targetMap = this.campaign.prepareLevelSelectStart(levelIndex, this.player.state);
+    this.world.loadMap(targetMap);
+    this.enemies.reset(targetMap.enemies);
+    this.combat.reset(targetMap, this.player.state.activeWeaponSlot);
+
+    this.persistCampaignSave();
+    this.syncSectorMusic();
+    this.ensureLoopRunning();
+
+    this.callbacks.onFrameHudSync?.(null);
+    this.callbacks.onHudMessage?.(this.campaign.getCurrentNarrative().introBanner);
+  }
+
+  /** Saves current sector entry checkpoint to localStorage for "Continuar" */
+  persistCampaignSave(): void {
+    const snap = this.campaign.getCheckpointForSave(this.player.state);
+    SaveSystem.saveCampaign({
+      levelIndex: this.campaign.getCurrentIndex(),
+      difficulty: this.difficulty,
+      health: snap.health,
+      armor: snap.armor,
+      ammo: snap.ammo,
+      unlockedWeapons: snap.unlockedWeapons,
+      activeWeaponSlot: snap.activeWeaponSlot,
+      completedStats: this.campaign.getCompletedStats()
+    });
+  }
+
+  /** Records a partial KIA run to local High Scores if the player died after making progress */
+  recordPartialScoreIfEligible(): void {
+    const completed = this.campaign.getCompletedStats();
+    const curKills = this.enemies.getKilledCount();
+    const curTotal = this.enemies.getTotalCount();
+
+    let sumKills = curKills;
+    let sumEnemies = curTotal;
+    let sumSecrets = this.world.getSecretsFound();
+    let sumMaxSecrets = this.world.getSecretsTotal();
+    let sumItems = this.combat.getMapItemsCollected();
+    let sumTime = this.campaign.getSectorElapsedSec();
+
+    for (const s of completed) {
+      sumKills += s.kills;
+      sumEnemies += s.totalEnemies;
+      sumSecrets += s.secrets;
+      sumMaxSecrets += s.totalSecrets;
+      sumItems += s.items;
+      sumTime += s.timeSec;
+    }
+
+    if (sumKills <= 0 && completed.length === 0) return;
+
+    const score = SaveSystem.computeCampaignScore({
+      sectorsCompleted: completed.length,
+      victory: false,
+      totalKills: sumKills,
+      totalSecrets: sumSecrets,
+      totalItems: sumItems,
+      totalTimeSec: sumTime,
+      difficulty: this.difficulty
+    });
+
+    const killPct = sumEnemies > 0 ? Math.round((sumKills / sumEnemies) * 100) : 0;
+    const secretPct = sumMaxSecrets > 0 ? Math.round((sumSecrets / sumMaxSecrets) * 100) : 0;
+
+    SaveSystem.recordHighScore({
+      score,
+      difficulty: this.difficulty,
+      outcomeLabel: `S0${this.campaign.getCurrentIndex() + 1}`,
+      killPct,
+      secretPct,
+      totalTimeSec: sumTime
+    });
+  }
+
   /** Triggered when Overlord Malakor's death sequence finishes */
   triggerCampaignVictory(): void {
     if (this.pausedForTransition) return;
     this.pausedForTransition = true;
+    this.input.setGameplayActive(false);
 
     const summary = this.campaign.buildVictorySummary(
       this.enemies.getKilledCount(),
@@ -146,35 +333,58 @@ export class GameLoop {
       this.world.getSecretsTotal()
     );
 
+    // Unlock all 4 levels, clear finished active save, and record local High Score!
+    SaveSystem.unlockLevel(3);
+    SaveSystem.clearSavedCampaign();
+
+    const finalScore = SaveSystem.computeCampaignScore({
+      sectorsCompleted: 4,
+      victory: true,
+      totalKills: summary.totalKills,
+      totalSecrets: summary.totalSecrets,
+      totalItems: summary.totalItems,
+      totalTimeSec: summary.totalTimeSec,
+      difficulty: this.difficulty
+    });
+
+    const { isNewRecord } = SaveSystem.recordHighScore({
+      score: finalScore,
+      difficulty: this.difficulty,
+      outcomeLabel: 'VICTORIA',
+      killPct: summary.killPct,
+      secretPct: summary.secretPct,
+      totalTimeSec: summary.totalTimeSec
+    });
+
     const startNewCampaign = (): void => {
-      const firstMap = this.campaign.resetWholeCampaign();
-      this.world.loadMap(firstMap);
-      this.player.reset(firstMap.spawnX, firstMap.spawnY, firstMap.spawnAngle);
-      this.campaign.saveSectorCheckpoint(this.player.state);
-      this.enemies.reset(firstMap.enemies);
-      this.combat.reset(firstMap, this.player.state.activeWeaponSlot);
-      this.pausedForTransition = false;
-      this.callbacks.onHudMessage?.(this.campaign.getCurrentNarrative().introBanner);
+      this.input.setGameplayActive(true);
+      this.launchNewCampaign(this.difficulty);
       if (this.input.getMode() === 'pc') {
         this.input.requestPointerLock();
       }
     };
 
     this.pendingNextSectorAction = null;
-    this.callbacks.onCampaignVictory?.(summary, startNewCampaign);
+    this.callbacks.onCampaignVictory?.(summary, finalScore, isNewRecord, startNewCampaign);
   }
 
   /** Restarts current sector instantaneously, restoring player's sector-entry arsenal checkpoint */
   restartMission(): void {
     const map = this.world.map;
+    this.paused = false;
     this.pausedForTransition = false;
     this.pendingNextSectorAction = null;
+    this.automap.setOpen(false);
+    this.sound.clearTransientSfxTimers();
 
     this.world.reset();
     this.player.reset(map.spawnX, map.spawnY, map.spawnAngle);
     this.campaign.applyCheckpointToPlayer(this.player.state);
     this.enemies.reset(map.enemies);
     this.combat.reset(map, this.player.state.activeWeaponSlot);
+
+    this.input.setGameplayActive(true);
+    this.syncSectorMusic();
 
     this.callbacks.onFrameHudSync?.(null);
     this.callbacks.onHudMessage?.(`REINTENTANDO ${map.name}`);
@@ -186,16 +396,17 @@ export class GameLoop {
 
   /**
    * Developer Mode instant sector jump (IDLV1-IDLV4 / IDBOSS).
-   * Closes any active Intermission/Victory/Death modal, loads the target map, and optionally
-   * places the player directly inside the Level 4 Cathedral facing Overlord Malakor with full arsenal.
    */
   jumpToLevel(
     levelIndex: number,
     options?: { toBossArena?: boolean; grantFullLoadout?: boolean }
   ): LevelMap {
     this.callbacks.onHideModals?.();
+    this.paused = false;
     this.pausedForTransition = false;
     this.pendingNextSectorAction = null;
+    this.automap.setOpen(false);
+    this.sound.clearTransientSfxTimers();
 
     const p = this.player.state;
     const targetMap = this.campaign.jumpToSector(levelIndex, p);
@@ -219,7 +430,6 @@ export class GameLoop {
     this.world.loadMap(targetMap);
 
     if (options?.toBossArena && levelIndex === 3) {
-      // Directly inside Cathedral of the Breach facing south toward Overlord Malakor (16.0, 18.5)
       p.x = 16.0;
       p.y = 9.5;
       p.angle = Math.PI * 0.5;
@@ -231,6 +441,10 @@ export class GameLoop {
     this.campaign.saveSectorCheckpoint(p);
     this.enemies.reset(targetMap.enemies);
     this.combat.reset(targetMap, p.activeWeaponSlot);
+
+    this.input.setGameplayActive(true);
+    this.persistCampaignSave();
+    this.syncSectorMusic();
     this.callbacks.onFrameHudSync?.(null);
 
     return targetMap;
@@ -247,17 +461,30 @@ export class GameLoop {
     return this.resolutionMode;
   }
 
-  start(): void {
+  private syncSectorMusic(): void {
+    this.sound.setMusicDucked(false);
+    const hasBoss = this.enemies.getBoss() !== null;
+    this.sound.setMusicTheme(hasBoss ? 'boss' : 'combat');
+  }
+
+  private ensureLoopRunning(): void {
+    this.lastTimestamp = performance.now();
     if (this.running) return;
     this.running = true;
-    this.lastTimestamp = performance.now();
-    this.callbacks.onHudMessage?.(this.campaign.getCurrentNarrative().introBanner);
     this.rafId = requestAnimationFrame(this.tick);
+  }
+
+  start(): void {
+    this.ensureLoopRunning();
   }
 
   stop(): void {
     this.running = false;
+    this.paused = false;
+    this.pausedForTransition = false;
+    this.pendingNextSectorAction = null;
     cancelAnimationFrame(this.rafId);
+    this.rafId = 0;
   }
 
   private readonly tick = (now: number): void => {
@@ -266,8 +493,7 @@ export class GameLoop {
     const rawDtMs = now - this.lastTimestamp;
     this.lastTimestamp = now;
 
-    if (this.pausedForTransition) {
-      // Flush pending input deltas while Intermission / Victory modal is open
+    if (this.paused || this.pausedForTransition) {
       this.input.poll(0.016);
       this.rafId = requestAnimationFrame(this.tick);
       return;
@@ -284,7 +510,7 @@ export class GameLoop {
     // 1. Poll dual PC/Mobile controls
     const inputSnap = this.input.poll(dt);
 
-    // 2. Probe what interactive object (door, keycard lock, terminal, secret, exit) player is looking at
+    // 2. Probe interactive object ahead
     const preFocus = !this.player.state.isDead
       ? this.world.probeFocus(
           this.player.state.x,
@@ -294,7 +520,6 @@ export class GameLoop {
         )
       : null;
 
-    // Context-sensitive Space bar on PC: interacts if focusing a door/terminal/switch/secret, fires otherwise!
     if (preFocus !== null) {
       if (inputSnap.spaceJustPressed) {
         inputSnap.interactJustPressed = true;
@@ -332,7 +557,7 @@ export class GameLoop {
       }
     }
 
-    // 5. Reveal Automap Fog-of-War & update World sliding doors (with enemy/barrel clearance!)
+    // 5. Reveal Automap Fog-of-War & update World sliding doors
     this.world.revealFogOfWar(
       this.player.state.x,
       this.player.state.y,
@@ -381,7 +606,7 @@ export class GameLoop {
       );
     }
 
-    // 9. Render Automap (if open) & sync HUD prompts/bars
+    // 9. Render Automap (if open) & sync HUD prompts/bars/portrait
     this.automap.render(this.world, this.player.state);
     const postFocus = !this.player.state.isDead
       ? this.world.probeFocus(
@@ -401,6 +626,8 @@ export class GameLoop {
 
   private handleSectorExitTriggered(): void {
     this.pausedForTransition = true;
+    this.input.setGameplayActive(false);
+
     const { stats, nextBriefing, hasNextSector } = this.campaign.completeCurrentSector(
       this.enemies.getKilledCount(),
       this.enemies.getTotalCount(),
@@ -416,6 +643,9 @@ export class GameLoop {
       return;
     }
 
+    // Unlock the upcoming sector immediately so progress is never lost
+    SaveSystem.unlockLevel(this.campaign.getCurrentIndex() + 1);
+
     const proceedToNext = (): void => {
       const nextMap = this.campaign.advanceToNextSector(this.player.state);
       this.world.loadMap(nextMap);
@@ -423,6 +653,11 @@ export class GameLoop {
       this.combat.reset(nextMap, this.player.state.activeWeaponSlot);
       this.pausedForTransition = false;
       this.pendingNextSectorAction = null;
+
+      this.persistCampaignSave();
+      this.syncSectorMusic();
+      this.input.setGameplayActive(true);
+
       this.callbacks.onHudMessage?.(this.campaign.getCurrentNarrative().introBanner);
       if (this.input.getMode() === 'pc') {
         this.input.requestPointerLock();
@@ -431,7 +666,6 @@ export class GameLoop {
 
     this.pendingNextSectorAction = () => {
       this.callbacks.onFrameHudSync?.(null);
-      // Also hide HUD modal if triggered via Enter/Space hotkey
       document.getElementById('pb-next-lvl-btn')?.click();
     };
 
@@ -501,8 +735,8 @@ export class GameLoop {
       internalH = Math.round(targetShortAxis / aspect);
     }
 
-    internalW = (internalW >> 1) << 1;
-    internalH = (internalH >> 1) << 1;
+    internalW = Math.max(160, Math.min(860, internalW & ~1));
+    internalH = Math.max(160, Math.min(860, internalH & ~1));
 
     this.raycaster.resize(internalW, internalH);
   }

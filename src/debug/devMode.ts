@@ -56,6 +56,7 @@ export class DevModeController {
   private lastCornerTapMs = 0;
 
   private panelOpen = false;
+  private enabled = false;
 
   private readonly cheatHandlers: ReadonlyArray<{ code: string; run: () => void }>;
 
@@ -97,17 +98,27 @@ export class DevModeController {
     return this.panelOpen;
   }
 
+  /** Enables cheat detection & panel toggle during gameplay; disables & closes when returning to Main Menu */
+  setEnabled(enabled: boolean): void {
+    this.enabled = enabled;
+    this.clearRingBuffer();
+    this.cornerTapCount = 0;
+    if (!enabled && this.panelOpen) {
+      this.closePanel(false);
+    }
+  }
+
   openPanel(): void {
-    if (this.panelOpen) return;
+    if (!this.enabled || this.panelOpen) return;
     this.panelOpen = true;
     this.panelEl.classList.add('pb-dev-open');
     this.syncPanelButtons();
 
-    // Release Pointer Lock on PC so user can click Dev Panel buttons freely
+    // Notify HUD/GameLoop BEFORE releasing Pointer Lock so ESC-pause detection ignores F9 unlocks
+    this.ctx.onPanelOpenChange?.(true);
     if (document.pointerLockElement) {
       document.exitPointerLock?.();
     }
-    this.ctx.onPanelOpenChange?.(true);
   }
 
   closePanel(requestLockIfPc = false): void {
@@ -194,6 +205,7 @@ export class DevModeController {
       this.ctx.combat.screenFx.pickupFlash,
       0.65
     );
+    this.ctx.combat.screenFx.weaponGrinTimer = 1.65;
     this.ctx.onToast('⚡ DEV [IDKFA]: 6 ARMAS, MUNICIÓN MÁX, SALUD/ARMADURA 100% Y 3 LLAVES');
     this.ctx.onSyncHud?.();
   }
@@ -273,6 +285,7 @@ export class DevModeController {
 
   private bindKeyboardEvents(): void {
     window.addEventListener('keydown', (e) => {
+      if (!this.enabled) return;
       if (e.code === 'F9' && !e.repeat) {
         e.preventDefault();
         this.togglePanel();
@@ -365,7 +378,7 @@ export class DevModeController {
     const target = this.ctx.cornerTapTarget;
 
     target.addEventListener('pointerup', (e) => {
-      if (!e.isPrimary) return;
+      if (!this.enabled || !e.isPrimary) return;
       const now = performance.now();
       if (now - this.lastCornerTapMs > CORNER_TAP_WINDOW_MS) {
         this.cornerTapCount = 0;

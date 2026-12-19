@@ -1,7 +1,9 @@
+import { ProceduralSoundEngine } from '../audio/soundEngine';
 import { World } from '../engine/world';
 import {
   BarrelEntity,
   BillboardSprite,
+  DifficultyProfile,
   DynamicLight,
   EnemyAnimOffset,
   EnemyArchetype,
@@ -12,6 +14,7 @@ import {
   ProjectileKind,
   TextureId
 } from '../types';
+import { DIFFICULTY_PROFILES } from '../ui/saveSystem';
 import { ENEMY_SPECS, getEnemySpriteId } from './enemyDefs';
 
 const COLLISION_NEIGHBORS: readonly [number, number][] = [
@@ -59,9 +62,21 @@ export class EnemyManager {
   private baseEnemyTotal = 0;
   private baseKilledCount = 0;
   private nextId = 1;
+  private difficulty: DifficultyProfile = DIFFICULTY_PROFILES.veteran;
+  private sound: ProceduralSoundEngine | null = null;
+  private listenerX = 0;
+  private listenerY = 0;
 
   constructor(spawns: readonly MapEnemySpawn[]) {
     this.reset(spawns);
+  }
+
+  setDifficulty(profile: DifficultyProfile): void {
+    this.difficulty = profile;
+  }
+
+  setSoundEngine(sound: ProceduralSoundEngine): void {
+    this.sound = sound;
   }
 
   reset(spawns: readonly MapEnemySpawn[]): void {
@@ -177,6 +192,10 @@ export class EnemyManager {
         e.aiState = 'ALERT';
         e.stateTimer = 0.15 + Math.random() * 0.1;
         e.angle = Math.atan2(srcY - e.y, srcX - e.x);
+        this.sound?.playEnemyAlert(
+          e.archetype,
+          Math.hypot(e.x - this.listenerX, e.y - this.listenerY)
+        );
       }
     }
   }
@@ -265,6 +284,10 @@ export class EnemyManager {
       if (spec.dropsPickup) {
         callbacks.onDropPickup(enemy.x, enemy.y, spec.dropsPickup);
       }
+      this.sound?.playEnemyDeath(
+        enemy.archetype,
+        Math.hypot(enemy.x - this.listenerX, enemy.y - this.listenerY)
+      );
       return true;
     }
 
@@ -278,6 +301,10 @@ export class EnemyManager {
       enemy.aiState = 'PAIN';
       enemy.stateTimer = spec.painDuration;
       enemy.attackDidFire = false;
+      this.sound?.playEnemyPain(
+        enemy.archetype,
+        Math.hypot(enemy.x - this.listenerX, enemy.y - this.listenerY)
+      );
     }
 
     return false;
@@ -324,12 +351,15 @@ export class EnemyManager {
     world: World,
     callbacks: EnemyAttackCallbacks
   ): void {
+    this.listenerX = player.x;
+    this.listenerY = player.y;
+
     for (let i = 0; i < this.enemies.length; i++) {
       const e = this.enemies[i];
       const spec = ENEMY_SPECS[e.archetype];
-      const effSpeed = spec.speed * e.speedScale;
-      const effWindup = spec.windupSec * e.windupScale;
-      const effCooldown = spec.cooldownSec * e.cooldownScale;
+      const effSpeed = spec.speed * e.speedScale * this.difficulty.enemySpeedMult;
+      const effWindup = spec.windupSec * e.windupScale * this.difficulty.enemyWindupMult;
+      const effCooldown = spec.cooldownSec * e.cooldownScale * this.difficulty.enemyCooldownMult;
 
       if (e.painFlashTimer > 0) {
         e.painFlashTimer = Math.max(0, e.painFlashTimer - dt);
@@ -392,6 +422,7 @@ export class EnemyManager {
                 e.aiState = 'ALERT';
                 e.stateTimer = e.isBoss ? 0.28 : 0.18;
                 e.angle = toPlayerAngle;
+                this.sound?.playEnemyAlert(e.archetype, Math.sqrt(distSq));
               }
             }
           }
@@ -650,29 +681,50 @@ export class EnemyManager {
     angleToTarget: number,
     callbacks: EnemyAttackCallbacks
   ): void {
+    const dmgMult = this.difficulty.enemyDamageMult;
+    const projSpeedMult = 0.92 + 0.08 * this.difficulty.enemySpeedMult;
+    const distToListener = Math.hypot(e.x - this.listenerX, e.y - this.listenerY);
+
     if (spec.meleeRange > 0 && dist <= spec.meleeRange + 0.32) {
+      this.sound?.playEnemyAttack(e.archetype, distToListener, true);
+      const meleeDmg = Math.max(1, Math.round(spec.meleeDamage * dmgMult));
       if (target.kind === 'player') {
-        callbacks.onEnemyMeleePlayer(e, spec.meleeDamage, spec.displayName);
+        callbacks.onEnemyMeleePlayer(e, meleeDmg, spec.displayName);
       } else {
         const kx = Math.cos(angleToTarget);
         const ky = Math.sin(angleToTarget);
-        this.damageEnemy(target.enemy, spec.meleeDamage, kx, ky, 3.2, e, callbacks);
+        this.damageEnemy(target.enemy, meleeDmg, kx, ky, 3.2, e, callbacks);
       }
       return;
     }
 
+    this.sound?.playEnemyAttack(e.archetype, distToListener, false);
+    const rangedDmg = Math.max(1, Math.round(spec.rangedDamage * dmgMult));
+
     switch (e.archetype) {
       case 'trooper': {
         const spread = (Math.random() - 0.5) * 0.11;
-        callbacks.onEnemyHitscan(e, angleToTarget + spread, spec.rangedDamage, spec.displayName);
+        callbacks.onEnemyHitscan(e, angleToTarget + spread, rangedDmg, spec.displayName);
         break;
       }
       case 'imp': {
-        callbacks.onEnemyProjectile(e, 'imp_fireball', angleToTarget, 8.2, spec.rangedDamage);
+        callbacks.onEnemyProjectile(
+          e,
+          'imp_fireball',
+          angleToTarget,
+          8.2 * projSpeedMult,
+          rangedDmg
+        );
         break;
       }
       case 'spectre': {
-        callbacks.onEnemyProjectile(e, 'spectre_orb', angleToTarget, 9.8, spec.rangedDamage);
+        callbacks.onEnemyProjectile(
+          e,
+          'spectre_orb',
+          angleToTarget,
+          9.8 * projSpeedMult,
+          rangedDmg
+        );
         break;
       }
       case 'hellknight': {
@@ -681,8 +733,8 @@ export class EnemyManager {
             e,
             'hell_bolt',
             angleToTarget + offset,
-            10.6,
-            spec.rangedDamage
+            10.6 * projSpeedMult,
+            rangedDmg
           );
         }
         break;

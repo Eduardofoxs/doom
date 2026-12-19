@@ -405,6 +405,8 @@ export interface ScreenFxState {
   damageDir: DamageDirection;
   bfgFlash: number;
   hitmarkerTimer: number;
+  weaponGrinTimer: number;
+  ouchTimer: number;
 }
 
 export interface TerminalLog {
@@ -496,6 +498,24 @@ export interface ControlSettings {
   mouseSensitivity: number;
   touchSensitivity: number;
   resolutionScaleMode: ResolutionMode;
+  musicVolume: number;
+  sfxVolume: number;
+  touchControlsScale: number;
+  crtFilter: boolean;
+}
+
+export type DifficultyLevel = 'recruit' | 'veteran' | 'nightmare';
+
+export interface DifficultyProfile {
+  id: DifficultyLevel;
+  label: string;
+  tagline: string;
+  enemyDamageMult: number;
+  enemySpeedMult: number;
+  enemyCooldownMult: number;
+  enemyWindupMult: number;
+  playerDamageMult: number;
+  scoreMult: number;
 }
 
 export type ResolutionMode = 'auto' | 'high' | 'retro' | 'performance';

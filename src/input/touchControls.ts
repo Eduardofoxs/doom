@@ -29,6 +29,7 @@ export class TouchControlsOverlay {
   private readonly sprintBtn: HTMLButtonElement;
 
   private visible = false;
+  private gameplayAllowed = false;
 
   // Multi-touch identifier tracking
   private joyTouchId: number | null = null;
@@ -122,12 +123,26 @@ export class TouchControlsOverlay {
   }
 
   setVisible(show: boolean): void {
-    if (this.visible === show) return;
     this.visible = show;
-    this.root.classList.toggle('pb-hidden', !show);
-    if (!show) {
+    const effectiveShow = show && this.gameplayAllowed;
+    this.root.classList.toggle('pb-hidden', !effectiveShow);
+    if (!effectiveShow) {
       this.resetAllTouches();
     }
+  }
+
+  setGameplayAllowed(allowed: boolean): void {
+    this.gameplayAllowed = allowed;
+    const effectiveShow = this.visible && this.gameplayAllowed;
+    this.root.classList.toggle('pb-hidden', !effectiveShow);
+    if (!effectiveShow) {
+      this.resetAllTouches();
+    }
+  }
+
+  setScale(scale: number): void {
+    const clamped = Math.max(0.7, Math.min(1.35, scale));
+    this.root.style.setProperty('--pb-touch-scale', clamped.toFixed(2));
   }
 
   isVisible(): boolean {
@@ -422,6 +437,7 @@ export class TouchControlsOverlay {
     style.id = 'pb-touch-styles';
     style.textContent = `
       .pb-touch-root {
+        --pb-touch-scale: 1;
         position: absolute;
         inset: 0;
         z-index: 20;
@@ -456,7 +472,7 @@ export class TouchControlsOverlay {
         bottom: calc(env(safe-area-inset-bottom, 0px) + 84px);
         width: 112px;
         height: 112px;
-        transform: translate(-50%, -50%);
+        transform: translate(-50%, -50%) scale(var(--pb-touch-scale, 1));
         border-radius: 50%;
         border: 2px solid rgba(225, 210, 195, 0.28);
         background: radial-gradient(circle, rgba(20, 18, 24, 0.42) 0%, rgba(12, 10, 15, 0.18) 100%);
@@ -464,7 +480,7 @@ export class TouchControlsOverlay {
         transition: border-color 0.12s ease;
       }
       .pb-joy-base.pb-active {
-        transform: translate(-50%, -50%);
+        transform: translate(-50%, -50%) scale(var(--pb-touch-scale, 1));
         border-color: rgba(240, 180, 75, 0.62);
       }
       .pb-joy-base.pb-sprint {
@@ -489,6 +505,8 @@ export class TouchControlsOverlay {
         bottom: calc(env(safe-area-inset-bottom, 0px) + 24px);
         width: 204px;
         height: 184px;
+        transform: scale(var(--pb-touch-scale, 1));
+        transform-origin: bottom right;
         pointer-events: none;
       }
       .pb-btn {
@@ -571,7 +589,7 @@ export class TouchControlsOverlay {
       @media (orientation: portrait) {
         .pb-joy-base {
           left: calc(env(safe-area-inset-left, 0px) + 64px);
-          bottom: calc(env(safe-area-inset-bottom, 0px) + 68px);
+          bottom: calc(env(safe-area-inset-bottom, 0px) + 104px);
           width: 96px;
           height: 96px;
         }
@@ -581,7 +599,7 @@ export class TouchControlsOverlay {
         }
         .pb-btn-cluster {
           right: calc(env(safe-area-inset-right, 0px) + 10px);
-          bottom: calc(env(safe-area-inset-bottom, 0px) + 36px);
+          bottom: calc(env(safe-area-inset-bottom, 0px) + 56px);
           width: 176px;
           height: 164px;
         }

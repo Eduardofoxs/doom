@@ -41,7 +41,10 @@ export class InputManager {
   private smoothedTouchLookRad = 0;
 
   private settings: ControlSettings;
+  private gameplayActive = false;
   private readonly modeListeners: ((mode: DeviceInputMode, locked: boolean) => void)[] = [];
+  private readonly settingsListeners: ((settings: ControlSettings) => void)[] = [];
+  private readonly unexpectedUnlockListeners: (() => void)[] = [];
 
   constructor(canvas: HTMLCanvasElement, uiContainer: HTMLElement) {
     this.canvas = canvas;
@@ -55,6 +58,7 @@ export class InputManager {
     this.touchOverlay = new TouchControlsOverlay(uiContainer, () => {
       this.setMode('touch');
     });
+    this.touchOverlay.setScale(this.settings.touchControlsScale);
     this.touchOverlay.setVisible(this.mode === 'touch');
 
     this.bindDesktopAndHybridEvents();
@@ -74,15 +78,52 @@ export class InputManager {
 
   updateSettings(partial: Partial<ControlSettings>): void {
     this.settings = { ...this.settings, ...partial };
+    this.touchOverlay.setScale(this.settings.touchControlsScale);
     this.saveSettings();
+    const copy = this.getSettings();
+    for (const cb of this.settingsListeners) {
+      cb(copy);
+    }
   }
 
-  onModeChange(cb: (mode: DeviceInputMode, locked: boolean) => void): void {
-    this.modeListeners.push(cb);
+  onSettingsChange(cb: (settings: ControlSettings) => void): void {
+    this.settingsListeners.push(cb);
+  }
+
+  /** Notified when ESC exits Pointer Lock during active gameplay so Pause Menu can open cleanly */
+  onUnexpectedPointerUnlock(cb: () => void): void {
+    this.unexpectedUnlockListeners.push(cb);
+  }
+
+  /** Enables or suspends active 3D gameplay input (suspended in Main Menu, Pause, Briefing, Intermission) */
+  setGameplayActive(active: boolean): void {
+    this.gameplayActive = active;
+    this.touchOverlay.setGameplayAllowed(active);
+    if (!active) {
+      this.clearTransientInputs();
+    }
+  }
+
+  isGameplayActive(): boolean {
+    return this.gameplayActive;
+  }
+
+  clearTransientInputs(): void {
+    this.keysDown.clear();
+    this.mouseDeltaX = 0;
+    this.mouseFireHeld = false;
+    this.isLeftMouseDown = false;
+    this.isRightMouseDragging = false;
+    this.fireQueued = false;
+    this.spaceQueued = false;
+    this.interactQueued = false;
+    this.weaponCycleDelta = 0;
+    this.weaponSlotSelect = null;
   }
 
   /** Safely requests Pointer Lock on <canvas>, handling promise rejections silently */
   requestPointerLock(): void {
+    if (!this.gameplayActive) return;
     if (document.pointerLockElement === this.canvas) return;
     try {
       const maybePromise = this.canvas.requestPointerLock?.() as unknown as
@@ -96,6 +137,10 @@ export class InputManager {
     } catch {
       this.pointerLockRejected = true;
     }
+  }
+
+  onModeChange(cb: (mode: DeviceInputMode, locked: boolean) => void): void {
+    this.modeListeners.push(cb);
   }
 
   /** Polls and resets per-frame deltas into an immutable InputSnapshot */
@@ -204,7 +249,10 @@ export class InputManager {
         target.closest('.pb-slot-btn') ||
         target.closest('.pb-ui-btn') ||
         target.closest('.pb-modal-card') ||
-        target.closest('.pb-dev-panel')
+        target.closest('.pb-dev-panel') ||
+        target.closest('.pb-main-menu') ||
+        target.closest('.pb-pause-overlay') ||
+        target.closest('.pb-settings-modal')
     );
   }
 
@@ -222,7 +270,7 @@ export class InputManager {
       (e) => {
         if (e.pointerType === 'mouse' && this.mode === 'touch') {
           this.setMode('pc');
-          if (!this.isUiInteractiveElement(e.target)) {
+          if (this.gameplayActive && !this.isUiInteractiveElement(e.target)) {
             this.requestPointerLock();
           }
         }
@@ -232,6 +280,7 @@ export class InputManager {
 
     // Primary Canvas Mouse Handling (Pointer Lock + Fire + Drag Fallback)
     this.canvas.addEventListener('mousedown', (e) => {
+      if (!this.gameplayActive) return;
       // Ensure PC mode whenever mouse clicks canvas
       if (this.mode !== 'pc') {
         this.setMode('pc');
@@ -314,6 +363,7 @@ export class InputManager {
     });
 
     document.addEventListener('pointerlockchange', () => {
+      const wasLocked = this.pointerLocked;
       this.pointerLocked = document.pointerLockElement === this.canvas;
       if (this.pointerLocked) {
         this.pointerLockRejected = false;
@@ -322,6 +372,11 @@ export class InputManager {
         }
       } else {
         this.mouseFireHeld = false;
+        if (wasLocked && this.gameplayActive) {
+          for (const cb of this.unexpectedUnlockListeners) {
+            cb();
+          }
+        }
       }
       this.notifyListeners();
     });
@@ -336,7 +391,7 @@ export class InputManager {
     window.addEventListener(
       'wheel',
       (e) => {
-        if (this.isUiInteractiveElement(e.target)) return;
+        if (!this.gameplayActive || this.isUiInteractiveElement(e.target)) return;
         e.preventDefault();
         if (e.deltaY > 0) this.weaponCycleDelta += 1;
         else if (e.deltaY < 0) this.weaponCycleDelta -= 1;
@@ -346,6 +401,7 @@ export class InputManager {
 
     // Keyboard controls
     window.addEventListener('keydown', (e) => {
+      if (!this.gameplayActive) return;
       if (['Space', 'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight'].includes(e.code)) {
         e.preventDefault();
       }
@@ -404,7 +460,11 @@ export class InputManager {
     const defaults: ControlSettings = {
       mouseSensitivity: 1.0,
       touchSensitivity: 1.0,
-      resolutionScaleMode: 'auto'
+      resolutionScaleMode: 'auto',
+      musicVolume: 0.55,
+      sfxVolume: 0.8,
+      touchControlsScale: 1.0,
+      crtFilter: false
     };
     try {
       const raw = localStorage.getItem(STORAGE_KEY);
@@ -423,7 +483,21 @@ export class InputManager {
         resolutionScaleMode:
           parsed.resolutionScaleMode && validModes.includes(parsed.resolutionScaleMode)
             ? parsed.resolutionScaleMode
-            : defaults.resolutionScaleMode
+            : defaults.resolutionScaleMode,
+        musicVolume:
+          typeof parsed.musicVolume === 'number'
+            ? Math.max(0, Math.min(1, parsed.musicVolume))
+            : defaults.musicVolume,
+        sfxVolume:
+          typeof parsed.sfxVolume === 'number'
+            ? Math.max(0, Math.min(1, parsed.sfxVolume))
+            : defaults.sfxVolume,
+        touchControlsScale:
+          typeof parsed.touchControlsScale === 'number'
+            ? Math.max(0.75, Math.min(1.3, parsed.touchControlsScale))
+            : defaults.touchControlsScale,
+        crtFilter:
+          typeof parsed.crtFilter === 'boolean' ? parsed.crtFilter : defaults.crtFilter
       };
     } catch {
       return defaults;

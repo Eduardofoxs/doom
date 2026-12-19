@@ -1,3 +1,4 @@
+import { ProceduralSoundEngine } from '../audio/soundEngine';
 import { World } from '../engine/world';
 import { BossController, BossHudInfo } from '../entities/bossController';
 import { ENEMY_SPECS } from '../entities/enemyDefs';
@@ -7,6 +8,7 @@ import {
   BillboardSprite,
   DamageDirection,
   DevFlags,
+  DifficultyProfile,
   DynamicLight,
   EnemyEntity,
   InputSnapshot,
@@ -22,6 +24,7 @@ import {
   WeaponId,
   WeaponRuntimeState
 } from '../types';
+import { DIFFICULTY_PROFILES } from '../ui/saveSystem';
 import { ParticleSystem25D } from './particles';
 import {
   ALL_WEAPON_IDS,
@@ -80,6 +83,8 @@ export class CombatManager {
   private mapItemsTotal = 0;
   private mapItemsCollected = 0;
   private hazardTickTimer = 0;
+  private sound: ProceduralSoundEngine | null = null;
+  private difficulty: DifficultyProfile = DIFFICULTY_PROFILES.veteran;
   private devFlags: DevFlags = {
     godMode: false,
     infiniteAmmo: false,
@@ -105,7 +110,9 @@ export class CombatManager {
       damageFlash: 0,
       damageDir: 'none',
       bfgFlash: 0,
-      hitmarkerTimer: 0
+      hitmarkerTimer: 0,
+      weaponGrinTimer: 0,
+      ouchTimer: 0
     };
 
     this.reset(map, WeaponId.PISTOL);
@@ -146,6 +153,8 @@ export class CombatManager {
     this.screenFx.damageDir = 'none';
     this.screenFx.bfgFlash = 0;
     this.screenFx.hitmarkerTimer = 0;
+    this.screenFx.weaponGrinTimer = 0;
+    this.screenFx.ouchTimer = 0;
 
     for (let i = 0; i < map.pickups.length; i++) {
       const p = map.pickups[i];
@@ -194,6 +203,18 @@ export class CombatManager {
 
   getDevFlags(): DevFlags {
     return this.devFlags;
+  }
+
+  setSoundEngine(sound: ProceduralSoundEngine): void {
+    this.sound = sound;
+  }
+
+  setDifficulty(profile: DifficultyProfile): void {
+    this.difficulty = profile;
+  }
+
+  getDifficulty(): DifficultyProfile {
+    return this.difficulty;
   }
 
   /** Instantly eliminates all living standard enemies in the current sector (leaves Overlord Malakor intact) */
@@ -353,7 +374,8 @@ export class CombatManager {
       onBossRangedAttack: (boss, angleToTarget) => {
         this.bossController.executeBossVolley(boss, angleToTarget, {
           onFireProjectile: (b, kind, ang, spd, dmg) => {
-            this.spawnEnemyProjectile(b, kind, ang, spd, dmg);
+            const scaledDmg = Math.max(1, Math.round(dmg * this.difficulty.enemyDamageMult));
+            this.spawnEnemyProjectile(b, kind, ang, spd, scaledDmg);
           }
         });
       },
@@ -375,9 +397,11 @@ export class CombatManager {
       player.y,
       {
         onFireProjectile: (b, kind, ang, spd, dmg) => {
-          this.spawnEnemyProjectile(b, kind, ang, spd, dmg);
+          const scaledDmg = Math.max(1, Math.round(dmg * this.difficulty.enemyDamageMult));
+          this.spawnEnemyProjectile(b, kind, ang, spd, scaledDmg);
         },
         onBossExplosionFx: (bx, by, isFinal) => {
+          this.sound?.playBossExplosion(isFinal);
           this.particles.spawnBarrelExplosion(bx, by);
           if (isFinal) {
             this.particles.spawnBfgNova(bx, by, 0.5);
@@ -388,6 +412,9 @@ export class CombatManager {
             this.addShake(0.65, 0.24);
             this.spawnTransientLight(bx, by, 9.5, 16, 0.28);
           }
+        },
+        onBossPhaseRoar: (phase) => {
+          this.sound?.playBossRoar(phase);
         },
         onToast: (msg) => {
           toastMessage = msg;
@@ -436,7 +463,8 @@ export class CombatManager {
     const interval = hazard === 'lava' ? 0.5 : 0.58;
     if (this.hazardTickTimer >= interval) {
       this.hazardTickTimer = 0;
-      const dmg = hazard === 'lava' ? 10 : 6;
+      const baseDmg = hazard === 'lava' ? 10 : 6;
+      const dmg = Math.max(1, Math.round(baseDmg * this.difficulty.enemyDamageMult));
       const label =
         hazard === 'lava' ? 'MAGMA INCANDESCENTE' : 'LODO ÁCIDO RADIACTIVO';
       this.applyPlayerDamage(player, dmg, player.x, player.y, 0, label);
@@ -533,6 +561,7 @@ export class CombatManager {
     ws.pendingWeapon = target;
     if (ws.switchPhase === 'ready' || ws.switchPhase === 'raising') {
       ws.switchPhase = 'lowering';
+      this.sound?.playWeaponSwitch();
     }
   }
 
@@ -612,6 +641,7 @@ export class CombatManager {
       ws.bfgCharging = true;
       ws.bfgChargeTimer = BFG_CHARGE_DURATION;
       ws.cooldownTimer = spec.fireInterval;
+      this.sound?.playBfgCharge();
       this.enemies.alertBySound(player.x, player.y, 12, world);
       return null;
     }
@@ -667,7 +697,7 @@ export class CombatManager {
           player.angle + yawOffset,
           0.48 + hitZOffset,
           spec.range,
-          spec.damage,
+          spec.damage * this.difficulty.playerDamageMult,
           knockForce,
           world
         );
@@ -684,6 +714,8 @@ export class CombatManager {
         );
       }
     }
+
+    this.sound?.playWeaponFire(spec.id, madeChainsawContact);
 
     if (spec.id === WeaponId.CHAINSAW) {
       ws.sawCutting = madeChainsawContact;
@@ -704,6 +736,7 @@ export class CombatManager {
     this.screenFx.bfgFlash = 0.45;
     this.addShake(spec.screenShake, 0.28);
 
+    this.sound?.playWeaponFire(WeaponId.BFG);
     this.enemies.alertBySound(player.x, player.y, 22, world);
     this.spawnPlayerProjectile('bfg', player, 0);
     this.spawnTransientLight(
@@ -735,9 +768,11 @@ export class CombatManager {
       vx: cosA * speed,
       vy: sinA * speed,
       radius: kind === 'plasma' ? 0.15 : 0.34,
-      directDamage: kind === 'plasma' ? 36 : 320,
+      directDamage:
+        (kind === 'plasma' ? 36 : 320) * this.difficulty.playerDamageMult,
       splashRadius: kind === 'plasma' ? 0 : 8.4,
-      splashDamage: kind === 'plasma' ? 0 : 280,
+      splashDamage:
+        (kind === 'plasma' ? 0 : 280) * this.difficulty.playerDamageMult,
       trailTimer: 0,
       alive: true
     });
@@ -1194,6 +1229,7 @@ export class CombatManager {
           this.screenFx.bfgFlash = 0.85;
 
           const distToPlayer = Math.hypot(player.x - p.x, player.y - p.y);
+          this.sound?.playBfgDetonate(distToPlayer);
           const shake = Math.max(0.45, 1.35 * (1 - Math.min(1, distToPlayer / 18)));
           this.addShake(shake, 0.42);
 
@@ -1311,6 +1347,7 @@ export class CombatManager {
           this.enemies.alertBySound(b.x, b.y, 19.5, world);
 
           const playerDist = Math.hypot(player.x - b.x, player.y - b.y);
+          this.sound?.playBarrelExplosion(playerDist);
           if (playerDist < 14) {
             const prox = 1 - playerDist / 14;
             this.addShake(0.32 + prox * 0.95, 0.32);
@@ -1405,6 +1442,9 @@ export class CombatManager {
 
     this.screenFx.damageDir = dir;
     this.screenFx.damageFlash = Math.min(1, this.screenFx.damageFlash + 0.42 + amount * 0.015);
+    if (amount >= 20) {
+      this.screenFx.ouchTimer = 0.55;
+    }
     this.addShake(Math.min(0.95, 0.2 + amount * 0.018), 0.22);
 
     if (d > 0.01 && knockback > 0) {
@@ -1421,6 +1461,9 @@ export class CombatManager {
       player.killedByText = killerName;
       this.screenFx.damageFlash = 1.0;
       this.addShake(0.85, 0.35);
+      this.sound?.playPlayerDeath();
+    } else {
+      this.sound?.playPlayerHurt(amount);
     }
   }
 
@@ -1440,6 +1483,14 @@ export class CombatManager {
         p.collected = true;
         if (p.fromMap) {
           this.mapItemsCollected++;
+        }
+        if (p.kind.startsWith('key_')) {
+          this.sound?.playPickup('key');
+        } else if (p.kind.startsWith('weapon_')) {
+          this.sound?.playPickup('weapon');
+          this.screenFx.weaponGrinTimer = 1.65;
+        } else {
+          this.sound?.playPickup('item');
         }
         this.screenFx.pickupFlash = Math.min(0.85, this.screenFx.pickupFlash + 0.5);
         return result;
@@ -1598,6 +1649,8 @@ export class CombatManager {
     }
     fx.bfgFlash = Math.max(0, fx.bfgFlash - dt * 1.6);
     fx.hitmarkerTimer = Math.max(0, fx.hitmarkerTimer - dt);
+    fx.weaponGrinTimer = Math.max(0, fx.weaponGrinTimer - dt);
+    fx.ouchTimer = Math.max(0, fx.ouchTimer - dt);
 
     if (fx.shakeTimer > 0) {
       fx.shakeTimer = Math.max(0, fx.shakeTimer - dt);

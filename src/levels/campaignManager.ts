@@ -5,6 +5,7 @@ import {
   LevelNarrative
 } from '../story/campaignStory';
 import { AmmoPool, LevelMap, PlayerState, WeaponId } from '../types';
+import { SavedCampaignState } from '../ui/saveSystem';
 import { createCampaignLevels } from './campaignLevels';
 
 export interface SectorStatsSummary {
@@ -101,6 +102,35 @@ export class CampaignManager {
 
   getSectorElapsedSec(): number {
     return this.sectorElapsedSec;
+  }
+
+  getCompletedStats(): SectorStatsSummary[] {
+    return this.completedStats.filter(Boolean);
+  }
+
+  getCheckpointForSave(fallback: PlayerState): {
+    health: number;
+    armor: number;
+    ammo: AmmoPool;
+    unlockedWeapons: Record<WeaponId, boolean>;
+    activeWeaponSlot: WeaponId;
+  } {
+    if (this.sectorEntryCheckpoint) {
+      return {
+        health: this.sectorEntryCheckpoint.health,
+        armor: this.sectorEntryCheckpoint.armor,
+        ammo: { ...this.sectorEntryCheckpoint.ammo },
+        unlockedWeapons: { ...this.sectorEntryCheckpoint.unlockedWeapons },
+        activeWeaponSlot: this.sectorEntryCheckpoint.activeWeaponSlot
+      };
+    }
+    return {
+      health: Math.max(50, fallback.health),
+      armor: fallback.armor,
+      ammo: { ...fallback.ammo },
+      unlockedWeapons: { ...fallback.unlockedWeapons },
+      activeWeaponSlot: fallback.activeWeaponSlot
+    };
   }
 
   /** Saves player arsenal/vitals at the start of a sector for fair instant retries */
@@ -269,5 +299,89 @@ export class CampaignManager {
     this.completedStats.length = 0;
     this.sectorEntryCheckpoint = null;
     return this.getCurrentMap();
+  }
+
+  /** Restores an in-progress campaign saved in localStorage */
+  restoreSavedCampaign(saved: SavedCampaignState, player: PlayerState): LevelMap {
+    this.currentIndex = Math.max(0, Math.min(this.levels.length - 1, saved.levelIndex | 0));
+    this.sectorElapsedSec = 0;
+    this.completedStats.length = 0;
+    for (let i = 0; i < saved.completedStats.length && i < this.levels.length; i++) {
+      if (saved.completedStats[i]) {
+        this.completedStats[i] = saved.completedStats[i];
+      }
+    }
+
+    const map = this.getCurrentMap();
+    player.x = map.spawnX;
+    player.y = map.spawnY;
+    player.angle = map.spawnAngle;
+    player.velX = 0;
+    player.velY = 0;
+    player.health = Math.max(50, saved.health);
+    player.armor = saved.armor;
+    player.ammo = { ...saved.ammo };
+    player.unlockedWeapons = { ...saved.unlockedWeapons, [WeaponId.PISTOL]: true };
+    player.activeWeaponSlot = player.unlockedWeapons[saved.activeWeaponSlot]
+      ? saved.activeWeaponSlot
+      : WeaponId.PISTOL;
+    player.keys = { blue: false, yellow: false, red: false };
+    player.isDead = false;
+    player.deathTimer = 0;
+    player.deathTiltRad = 0;
+    player.killerX = null;
+    player.killerY = null;
+    player.killedByText = '';
+
+    this.saveSectorCheckpoint(player);
+    return map;
+  }
+
+  /** Prepares a standalone sector launch from Level Select with balanced tactical gear */
+  prepareLevelSelectStart(levelIndex: number, player: PlayerState): LevelMap {
+    this.completedStats.length = 0;
+    this.sectorEntryCheckpoint = null;
+    const clamped = Math.max(0, Math.min(this.levels.length - 1, levelIndex | 0));
+    this.currentIndex = clamped;
+    this.sectorElapsedSec = 0;
+
+    const map = this.getCurrentMap();
+    player.x = map.spawnX;
+    player.y = map.spawnY;
+    player.angle = map.spawnAngle;
+    player.velX = 0;
+    player.velY = 0;
+    player.isDead = false;
+    player.deathTimer = 0;
+    player.deathTiltRad = 0;
+    player.killerX = null;
+    player.killerY = null;
+    player.killedByText = '';
+    player.keys = { blue: false, yellow: false, red: false };
+
+    player.unlockedWeapons = {
+      [WeaponId.CHAINSAW]: clamped >= 2,
+      [WeaponId.PISTOL]: true,
+      [WeaponId.SHOTGUN]: clamped >= 1,
+      [WeaponId.CHAINGUN]: clamped >= 2,
+      [WeaponId.PLASMA]: clamped >= 2,
+      [WeaponId.BFG]: false
+    };
+
+    player.health = 100;
+    player.armor = clamped === 0 ? 25 : clamped === 1 ? 50 : clamped === 2 ? 75 : 100;
+    player.ammo = {
+      bullets: clamped === 0 ? 60 : clamped === 1 ? 90 : 140,
+      shells: clamped === 0 ? 10 : clamped === 1 ? 20 : 28,
+      cells: clamped >= 2 ? 100 : 0,
+      maxBullets: 200,
+      maxShells: 50,
+      maxCells: 300
+    };
+    player.activeWeaponSlot =
+      clamped >= 2 ? WeaponId.PLASMA : clamped === 1 ? WeaponId.SHOTGUN : WeaponId.PISTOL;
+
+    this.saveSectorCheckpoint(player);
+    return map;
   }
 }

@@ -1,17 +1,22 @@
 import { ProceduralSpriteBank } from './assets/sprites';
 import { createProceduralTextureBank } from './assets/textures';
 import { FirstPersonWeaponRenderer } from './assets/weaponSprites';
+import { ProceduralSoundEngine } from './audio/soundEngine';
 import { CombatManager } from './combat/combatManager';
 import { DevModeController } from './debug/devMode';
 import { AutomapOverlay } from './engine/automapRenderer';
 import { GameLoop } from './engine/gameLoop';
-import { HudOverlay } from './engine/hudOverlay';
 import { Player } from './engine/player';
 import { Raycaster } from './engine/raycaster';
 import { World } from './engine/world';
 import { EnemyManager } from './entities/enemyManager';
 import { InputManager } from './input/inputManager';
 import { CampaignManager } from './levels/campaignManager';
+import { CrtOverlay } from './ui/crtOverlay';
+import { HudController } from './ui/hudController';
+import { MainMenu } from './ui/mainMenu';
+import { PauseMenu } from './ui/pauseMenu';
+import { DIFFICULTY_PROFILES } from './ui/saveSystem';
 
 function bootstrapPhobosBreach(): void {
   const appContainer = document.getElementById('app');
@@ -21,20 +26,25 @@ function bootstrapPhobosBreach(): void {
     throw new Error('PHOBOS BREACH: Missing #app or #game-canvas mount elements.');
   }
 
-  // Prevent browser pinch-zoom and elastic gestures on iOS/Android Safari & Chrome
+  // Prevent browser pinch-zoom and elastic gestures on iOS/Android Safari & Chrome,
+  // while allowing vertical scrolling inside scrollable UI modals on small screens
   document.addEventListener('gesturestart', (e) => e.preventDefault(), { passive: false });
   document.addEventListener('gesturechange', (e) => e.preventDefault(), { passive: false });
   document.addEventListener(
     'touchmove',
     (e) => {
       const target = e.target as HTMLElement | null;
-      if (
-        !target ||
-        (target.tagName !== 'INPUT' &&
-          target.tagName !== 'SELECT' &&
-          !target.closest('.pb-dev-panel'))
-      ) {
-        if (e.cancelable) e.preventDefault();
+      const inScrollableUi = Boolean(
+        target &&
+          (target.tagName === 'INPUT' ||
+            target.tagName === 'SELECT' ||
+            target.closest('.pb-dev-panel') ||
+            target.closest('.pb-settings-view') ||
+            target.closest('.pb-mm-stage') ||
+            target.closest('.pb-inter-card'))
+      );
+      if (!inScrollableUi && e.cancelable) {
+        e.preventDefault();
       }
     },
     { passive: false }
@@ -45,13 +55,25 @@ function bootstrapPhobosBreach(): void {
   const spriteBank = new ProceduralSpriteBank(textureBank.isLittleEndian);
   const weaponRenderer = new FirstPersonWeaponRenderer();
 
-  // 2. Build & BFS-validate all 4 Campaign Sectors (Hangar, Plasma Reactors, Basalt Catacombs, Breach Throne)
+  // 2. Initialize Hybrid PC/Mobile Input, 100% Procedural Web Audio Engine & CRT Filter
+  const inputManager = new InputManager(canvas, appContainer);
+  const initialSettings = inputManager.getSettings();
+  const soundEngine = new ProceduralSoundEngine(
+    initialSettings.musicVolume,
+    initialSettings.sfxVolume
+  );
+  const crtOverlay = new CrtOverlay(appContainer, initialSettings.crtFilter);
+
+  // 3. Build & BFS-validate all 4 Campaign Sectors
   const campaign = new CampaignManager();
   const firstMap = campaign.getCurrentMap();
 
   const world = new World(firstMap);
+  world.setSoundEngine(soundEngine);
+
   const player = new Player(firstMap.spawnX, firstMap.spawnY, firstMap.spawnAngle);
   const enemies = new EnemyManager(firstMap.enemies);
+  enemies.setSoundEngine(soundEngine);
 
   let gameLoop!: GameLoop;
   const combat = new CombatManager(
@@ -60,14 +82,101 @@ function bootstrapPhobosBreach(): void {
     textureBank.isLittleEndian,
     () => gameLoop?.triggerCampaignVictory()
   );
+  combat.setSoundEngine(soundEngine);
 
-  // 3. Initialize ImageData Uint32Array 2.5D Raycaster + Automap + Hybrid PC/Mobile Input
   const raycaster = new Raycaster(canvas, textureBank, spriteBank);
   const automap = new AutomapOverlay(appContainer);
-  const inputManager = new InputManager(canvas, appContainer);
 
-  // 4. Wire decoupled deltaTime GameLoop + Campaign Intermission/Victory + Tactical HUD
-  let hud!: HudOverlay;
+  // 4. Wire GameLoop, Modernized Classic HUD, Pause Menu, Main Menu & Developer Mode
+  let hud!: HudController;
+  let pauseMenu!: PauseMenu;
+  let mainMenu!: MainMenu;
+  let devMode!: DevModeController;
+  let lastPauseOpenedMs = 0;
+
+  const openPauseMenu = (): void => {
+    if (
+      !gameLoop.isRunning() ||
+      gameLoop.isPaused() ||
+      gameLoop.isPausedForTransition() ||
+      player.state.isDead ||
+      mainMenu.isVisible()
+    ) {
+      return;
+    }
+
+    lastPauseOpenedMs = performance.now();
+    automap.setOpen(false);
+    devMode.closePanel(false);
+    hud.setPausedState(true);
+    inputManager.setGameplayActive(false);
+
+    if (document.pointerLockElement) {
+      document.exitPointerLock?.();
+    }
+
+    soundEngine.clearTransientSfxTimers();
+    soundEngine.setMusicDucked(true);
+    gameLoop.setPaused(true);
+
+    const diffLabel = DIFFICULTY_PROFILES[gameLoop.getDifficulty()].label;
+    pauseMenu.show(world.map.name, diffLabel);
+  };
+
+  const resumeFromPause = (fromUserClick: boolean): void => {
+    if (!pauseMenu.isOpen()) return;
+    pauseMenu.hide();
+    hud.setPausedState(false);
+    soundEngine.setMusicDucked(false);
+    gameLoop.setPaused(false);
+    inputManager.setGameplayActive(true);
+
+    if (fromUserClick && inputManager.getMode() === 'pc' && !player.state.isDead) {
+      inputManager.requestPointerLock();
+    }
+  };
+
+  const returnToMainMenu = (): void => {
+    if (gameLoop.isRunning()) {
+      if (player.state.isDead) {
+        gameLoop.recordPartialScoreIfEligible();
+      } else if (!gameLoop.isPausedForTransition()) {
+        gameLoop.persistCampaignSave();
+      }
+    }
+
+    pauseMenu.hide();
+    automap.setOpen(false);
+    devMode.setEnabled(false);
+    inputManager.setGameplayActive(false);
+
+    if (document.pointerLockElement) {
+      document.exitPointerLock?.();
+    }
+
+    gameLoop.stop();
+    hud.setPausedState(false);
+    hud.setVisible(false);
+    soundEngine.clearTransientSfxTimers();
+
+    mainMenu.show();
+  };
+
+  const enterGameplaySession = (launchFn: () => void): void => {
+    mainMenu.hide();
+    pauseMenu.hide();
+    hud.setPausedState(false);
+    hud.setVisible(true);
+    inputManager.setGameplayActive(true);
+    devMode.setEnabled(true);
+
+    launchFn();
+
+    if (inputManager.getMode() === 'pc') {
+      inputManager.requestPointerLock();
+    }
+  };
+
   gameLoop = new GameLoop(
     canvas,
     campaign,
@@ -79,6 +188,7 @@ function bootstrapPhobosBreach(): void {
     weaponRenderer,
     automap,
     inputManager,
+    soundEngine,
     {
       onTelemetry: (telemetry) => hud?.updateTelemetry(telemetry),
       onFrameHudSync: (focus) => hud?.syncFrameHud(focus),
@@ -86,24 +196,74 @@ function bootstrapPhobosBreach(): void {
       onTerminalLog: (log) => hud?.showTerminalLog(log),
       onIntermission: (stats, nextBriefing, onContinue) =>
         hud?.showIntermission(stats, nextBriefing, onContinue),
-      onCampaignVictory: (summary, onNewCampaign) =>
-        hud?.showVictory(summary, onNewCampaign),
-      onHideModals: () => hud?.hideModals()
+      onCampaignVictory: (summary, finalScore, isNewRecord, onNewCampaign) =>
+        hud?.showVictory(summary, finalScore, isNewRecord, onNewCampaign),
+      onHideModals: () => {
+        hud?.hideModals();
+        pauseMenu?.hide();
+        hud?.setPausedState(false);
+        soundEngine.setMusicDucked(false);
+      }
     }
   );
 
-  hud = new HudOverlay(
+  hud = new HudController(
     appContainer,
     inputManager,
     gameLoop,
     player.state,
     combat,
     enemies,
-    automap
+    automap,
+    soundEngine,
+    {
+      onRequestPause: () => openPauseMenu(),
+      onReturnToMainMenu: () => returnToMainMenu()
+    }
   );
 
-  // 5. Hidden Developer Mode & Classic DOOM Cheat Codes (zero footprint when unused)
-  new DevModeController({
+  pauseMenu = new PauseMenu(
+    appContainer,
+    inputManager,
+    soundEngine,
+    gameLoop,
+    crtOverlay,
+    {
+      onResume: () => resumeFromPause(true),
+      onRestartLevel: () => {
+        pauseMenu.hide();
+        hud.setPausedState(false);
+        soundEngine.setMusicDucked(false);
+        gameLoop.restartMission();
+      },
+      onReturnToMainMenu: () => returnToMainMenu()
+    }
+  );
+
+  mainMenu = new MainMenu(
+    appContainer,
+    inputManager,
+    soundEngine,
+    gameLoop,
+    crtOverlay,
+    {
+      onStartNewCampaign: (difficulty) => {
+        enterGameplaySession(() => gameLoop.launchNewCampaign(difficulty));
+      },
+      onContinueCampaign: (saved) => {
+        enterGameplaySession(() => gameLoop.launchContinuedCampaign(saved));
+      },
+      onSelectLevel: (levelIndex, difficulty) => {
+        enterGameplaySession(() => gameLoop.launchSelectedLevel(levelIndex, difficulty));
+      },
+      onDifficultyChanged: (difficulty) => {
+        gameLoop.setDifficulty(difficulty);
+      }
+    }
+  );
+
+  // 5. Hidden Developer Mode & Classic DOOM Cheat Codes (enabled during gameplay sessions)
+  devMode = new DevModeController({
     container: appContainer,
     cornerTapTarget: hud.getTopLeftElement(),
     playerState: player.state,
@@ -117,13 +277,44 @@ function bootstrapPhobosBreach(): void {
     canLockPointer: () => !hud.hasBlockingOverlayOpen()
   });
 
-  // Show brief opening story transmission on Sector 01 launch
-  hud.showTerminalLog({
-    title: 'PROTOCOLO DE EMERGENCIA // BRECHA DE FOBOS',
-    body: campaign.getIntroText()
+  // 6. ESC Pause Handling (handles both browser Pointer Lock release AND unlocked Escape keypress)
+  inputManager.onUnexpectedPointerUnlock(() => {
+    if (!devMode.isPanelOpen() && !hud.hasBlockingOverlayOpen() && !player.state.isDead) {
+      openPauseMenu();
+    }
   });
 
-  gameLoop.start();
+  window.addEventListener('keydown', (e) => {
+    if (e.code !== 'Escape' || e.repeat) return;
+    if (mainMenu.isVisible()) return;
+
+    if (devMode.isPanelOpen()) {
+      e.preventDefault();
+      devMode.closePanel(false);
+      return;
+    }
+
+    if (pauseMenu.isOpen()) {
+      // Guard against same-keypress pointerlockchange + keydown double-trigger
+      if (performance.now() - lastPauseOpenedMs < 180) return;
+      e.preventDefault();
+      soundEngine.playUiConfirm();
+      resumeFromPause(false);
+      return;
+    }
+
+    if (
+      gameLoop.isRunning() &&
+      !gameLoop.isPausedForTransition() &&
+      !player.state.isDead
+    ) {
+      e.preventDefault();
+      openPauseMenu();
+    }
+  });
+
+  // 7. Boot directly into the Cinematic Main Menu!
+  mainMenu.show();
 }
 
 bootstrapPhobosBreach();

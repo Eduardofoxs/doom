@@ -26,6 +26,7 @@ export interface BossEventHooks {
     damage: number
   ) => void;
   onBossExplosionFx: (x: number, y: number, isFinalBlast: boolean) => void;
+  onBossPhaseRoar?: (phase: BossPhase) => void;
   onToast: (msg: string) => void;
   onBossDefeatedVictory: () => void;
 }
@@ -98,6 +99,7 @@ export class BossController {
 
     if (!this.announcedWake && boss.aiState !== 'IDLE') {
       this.announcedWake = true;
+      hooks.onBossPhaseRoar?.(1);
       hooks.onToast('⚠ OVERLORD MALAKOR HA DESPERTADO ⚠');
     }
 
@@ -157,6 +159,7 @@ export class BossController {
       boss.windupScale = 1.08;
       this.summonReinforcements(enemies, playerX, playerY, 2, hooks);
       this.summonTimer = 11.5;
+      hooks.onBossPhaseRoar?.(2);
       hooks.onToast('⚠ MALAKOR FASE II // INVOCANDO REFUERZOS DE LA BRECHA ⚠');
     }
 
@@ -167,6 +170,7 @@ export class BossController {
       boss.windupScale = 0.84;
       this.summonReinforcements(enemies, playerX, playerY, 3, hooks);
       this.summonTimer = 10.0;
+      hooks.onBossPhaseRoar?.(3);
       hooks.onToast('⚠ ¡ALERTA CRÍTICA! MALAKOR EN MODO FURIA ABISAL ⚠');
     }
 

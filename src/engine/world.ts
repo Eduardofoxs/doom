@@ -1,3 +1,4 @@
+import { ProceduralSoundEngine } from '../audio/soundEngine';
 import {
   BarrelEntity,
   DOOR_CODE,
@@ -37,9 +38,14 @@ export class World {
   /** Fog-of-war exploration mask (1 = explored, 0 = unseen) for the Automap */
   exploredGrid!: Uint8Array;
   private readonly discoveredSecrets = new Set<number>();
+  private sound: ProceduralSoundEngine | null = null;
 
   constructor(map: LevelMap) {
     this.loadMap(map);
+  }
+
+  setSoundEngine(sound: ProceduralSoundEngine): void {
+    this.sound = sound;
   }
 
   /** Loads a new campaign sector map and initializes all doors, secrets & fog of war */
@@ -217,6 +223,11 @@ export class World {
           if (door.holdTimer <= 0) {
             if (!this.isThresholdBlocked(door, playerX, playerY, enemies, barrels, 0.96)) {
               door.status = 'closing';
+              const dist = Math.hypot(
+                playerX - (door.gridX + 0.5),
+                playerY - (door.gridY + 0.5)
+              );
+              this.sound?.playDoorClose(dist);
             } else {
               door.holdTimer = 0.65;
             }
@@ -226,6 +237,11 @@ export class World {
         case 'closing': {
           if (this.isThresholdBlocked(door, playerX, playerY, enemies, barrels, 0.86)) {
             door.status = 'opening';
+            const dist = Math.hypot(
+              playerX - (door.gridX + 0.5),
+              playerY - (door.gridY + 0.5)
+            );
+            this.sound?.playDoorOpen(dist);
             break;
           }
           door.openOffset -= speed * dt;
@@ -341,12 +357,18 @@ export class World {
       case 'door': {
         const door = this.doorGrid[focus.cellIdx];
         if (!door) return { type: 'none' };
+        if (door.status !== 'opening' && door.status !== 'open') {
+          this.sound?.playDoorOpen(focus.dist);
+        }
         door.status = 'opening';
         return { type: 'door_opened', message: 'COMPUERTA BLINDADA // ABRIENDO' };
       }
       case 'key_door': {
         const door = this.doorGrid[focus.cellIdx];
         if (!door || !focus.keyColor) return { type: 'none' };
+        if (door.status !== 'opening' && door.status !== 'open') {
+          this.sound?.playDoorOpen(focus.dist);
+        }
         door.status = 'opening';
         return {
           type: 'door_opened',
@@ -354,6 +376,7 @@ export class World {
         };
       }
       case 'locked_door': {
+        this.sound?.playDoorLocked();
         const colorName = focus.keyColor ? KEY_NAMES_ES[focus.keyColor] : 'DE SEGURIDAD';
         return {
           type: 'locked',
@@ -363,9 +386,15 @@ export class World {
       case 'secret': {
         const door = this.doorGrid[focus.cellIdx];
         if (!door) return { type: 'none' };
+        if (door.status !== 'opening' && door.status !== 'open') {
+          this.sound?.playDoorOpen(focus.dist);
+        }
         door.status = 'opening';
         const isFirstTime = !this.discoveredSecrets.has(focus.cellIdx);
         this.discoveredSecrets.add(focus.cellIdx);
+        if (isFirstTime) {
+          this.sound?.playSecretFound();
+        }
         return {
           type: 'secret',
           message: isFirstTime
@@ -374,6 +403,7 @@ export class World {
         };
       }
       case 'terminal': {
+        this.sound?.playTerminalRead();
         const log = this.map.terminalLogs.get(focus.cellIdx) ?? FALLBACK_TERMINAL_LOG;
         return {
           type: 'terminal',
@@ -382,6 +412,7 @@ export class World {
         };
       }
       case 'exit': {
+        this.sound?.playExitSwitch();
         this.map.wallGrid[focus.cellIdx] = TextureId.EXIT_SWITCH_ON;
         return {
           type: 'exit',
