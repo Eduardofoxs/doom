@@ -1,6 +1,6 @@
 /**
- * PHOBOS BREACH - Core Type Contracts (Phase 1 + Phase 2 Combat + Phase 3 Enemies & AI)
- * Strict modular types shared across engine, assets, combat, entities, and input subsystems.
+ * PHOBOS BREACH - Core Type Contracts
+ * Phase 1 Engine + Phase 2 Combat + Phase 3 Enemies & AI + Phase 4 Campaign, Doors & Boss.
  */
 
 export const TEX_SIZE = 64;
@@ -23,14 +23,34 @@ export enum TextureId {
   FLOOR_METAL = 11,
   FLOOR_GRATE = 12,
   FLOOR_STONE = 13,
-  CEIL_TECH = 14
+  CEIL_TECH = 14,
+  // Phase 4: Keycard doors, color-coded jambs, campaign walls, switches & secrets
+  DOOR_BLUE = 15,
+  DOOR_YELLOW = 16,
+  DOOR_RED = 17,
+  FRAME_BLUE = 18,
+  FRAME_YELLOW = 19,
+  FRAME_RED = 20,
+  LAB_WALL = 21,
+  OBSIDIAN = 22,
+  PORTAL_WALL = 23,
+  EXIT_SWITCH = 24,
+  EXIT_SWITCH_ON = 25,
+  SECRET_TECH = 26,
+  SECRET_LAB = 27,
+  SECRET_ROCK = 28,
+  SECRET_BRICK = 29,
+  SECRET_OBSIDIAN = 30
 }
+
+export const MAX_TEXTURE_ID = 30;
 
 /**
  * 2.5D World Sprite IDs:
  * 0..19: Environment, Pickups & Player Projectiles
- * 20..22: Enemy Projectiles (Fireball, Astral Plasma, Hellfire Bolt)
- * 23..67: 5 Enemy Archetypes x 9 animation frames each (45 frames)
+ * 20..22: Enemy Projectiles
+ * 23..26: Keycards & Boss projectile
+ * 27..: 6 Enemy Archetypes x 9 animation frames each
  */
 export enum SpriteId {
   BARREL_IDLE_0 = 0,
@@ -53,14 +73,14 @@ export enum SpriteId {
   WPN_BFG = 17,
   PROJ_PLASMA = 18,
   PROJ_BFG = 19,
-
-  // Enemy 2.5D Projectiles
   PROJ_IMP_FIREBALL = 20,
   PROJ_SPECTRE_ORB = 21,
   PROJ_HELL_BOLT = 22,
-
-  // Base index for procedural enemy sprite blocks (9 frames per archetype)
-  ENEMY_SPRITE_BASE = 23
+  KEY_BLUE = 23,
+  KEY_YELLOW = 24,
+  KEY_RED = 25,
+  PROJ_BOSS_ORB = 26,
+  ENEMY_SPRITE_BASE = 27
 }
 
 export const enum EnemyAnimOffset {
@@ -76,21 +96,22 @@ export const enum EnemyAnimOffset {
 }
 
 export const ENEMY_FRAMES_PER_ARCHETYPE = 9;
+export const ENEMY_ARCHETYPE_COUNT = 6;
 
-export type EnemyArchetype = 'trooper' | 'imp' | 'demon' | 'spectre' | 'hellknight';
+export type EnemyArchetype = 'trooper' | 'imp' | 'demon' | 'spectre' | 'hellknight' | 'overlord';
 
 export type EnemyAiState = 'IDLE' | 'ALERT' | 'CHASE' | 'ATTACK' | 'PAIN' | 'DEAD';
 
 export interface EnemyArchetypeSpec {
   archetype: EnemyArchetype;
   displayName: string;
-  spriteBlockIndex: number; // 0..4
+  spriteBlockIndex: number;
   maxHp: number;
   speed: number;
   radius: number;
   scale: number;
   floating: boolean;
-  painChance: number; // 0..1 probability of entering PAIN state on hit
+  painChance: number;
   painDuration: number;
   meleeRange: number;
   meleeDamage: number;
@@ -115,7 +136,6 @@ export interface EnemyEntity {
   archetype: EnemyArchetype;
   x: number;
   y: number;
-  /** Vertical world offset (used by floating Spectre / Cacodemon) */
   zOffset: number;
   velX: number;
   velY: number;
@@ -126,15 +146,20 @@ export interface EnemyEntity {
   aiState: EnemyAiState;
   stateTimer: number;
   attackCooldown: number;
-  /** Tracks whether the strike has already been emitted during current ATTACK state */
   attackDidFire: boolean;
   walkCycle: number;
   painFlashTimer: number;
   painTint: 'white' | 'red';
-  /** If non-null, this enemy is infighting against another enemy ID instead of the player! */
   targetEnemyId: number | null;
   losCheckCooldown: number;
   aiSeed: number;
+  /** Summoned by the boss: not counted in kill statistics */
+  summoned: boolean;
+  isBoss: boolean;
+  /** Runtime multipliers driven by the boss phase controller (1 = default) */
+  speedScale: number;
+  cooldownScale: number;
+  windupScale: number;
 }
 
 export enum WeaponId {
@@ -214,22 +239,46 @@ export interface SkyboxTexture {
   pixels: Uint32Array;
 }
 
+export type SkyTheme = 'mars' | 'hell';
+
 export interface TextureBank {
   isLittleEndian: boolean;
   textures: Map<TextureId, ProceduralTexture>;
   byId: (ProceduralTexture | undefined)[];
+  /** Default (Mars) skybox, kept for backwards compatibility */
   skybox: SkyboxTexture;
+  skyboxes: Record<SkyTheme, SkyboxTexture>;
   fogColor: { r: number; g: number; b: number };
 }
 
+export type KeyColor = 'blue' | 'yellow' | 'red';
+export type DoorKind = 'normal' | 'blue' | 'yellow' | 'red' | 'secret';
 export type DoorStatus = 'closed' | 'opening' | 'open' | 'closing';
+
+/** Door kind codes stored in LevelMap.doorKindGrid */
+export const DOOR_CODE = {
+  NONE: 0,
+  NORMAL: 1,
+  BLUE: 2,
+  YELLOW: 3,
+  RED: 4,
+  SECRET: 5
+} as const;
 
 export interface DoorState {
   gridX: number;
   gridY: number;
+  /** 0.0 = fully closed, 1.0 = fully open */
   openOffset: number;
   status: DoorStatus;
   holdTimer: number;
+  kind: DoorKind;
+  /** Texture used for the sliding slab */
+  texture: TextureId;
+  /** Texture used for the jambs (0 for secret walls) */
+  frameTexture: TextureId;
+  /** Secret walls stay open forever once discovered */
+  permanent: boolean;
 }
 
 export type PickupKind =
@@ -244,7 +293,10 @@ export type PickupKind =
   | 'weapon_shotgun'
   | 'weapon_chaingun'
   | 'weapon_plasma'
-  | 'weapon_bfg';
+  | 'weapon_bfg'
+  | 'key_blue'
+  | 'key_yellow'
+  | 'key_red';
 
 export interface MapPickupSpawn {
   x: number;
@@ -265,6 +317,8 @@ export interface PickupEntity {
   spriteId: SpriteId;
   collected: boolean;
   bobSeed: number;
+  /** Placed by the level designer (counts towards item %), not dropped by enemies */
+  fromMap: boolean;
 }
 
 export type BarrelStatus = 'intact' | 'detonating' | 'exploding' | 'destroyed';
@@ -285,12 +339,12 @@ export type ProjectileKind =
   | 'bfg'
   | 'imp_fireball'
   | 'spectre_orb'
-  | 'hell_bolt';
+  | 'hell_bolt'
+  | 'boss_orb';
 
 export interface ProjectileEntity {
   id: number;
   kind: ProjectileKind;
-  /** 'player' or numeric EnemyEntity.id (enables Infighting between different archetypes!) */
   owner: 'player' | number;
   ownerArchetype?: EnemyArchetype;
   x: number;
@@ -353,6 +407,19 @@ export interface ScreenFxState {
   hitmarkerTimer: number;
 }
 
+export interface TerminalLog {
+  title: string;
+  body: string;
+}
+
+export interface LevelZone {
+  x0: number;
+  y0: number;
+  x1: number;
+  y1: number;
+  name: string;
+}
+
 export interface LevelMap {
   name: string;
   width: number;
@@ -368,6 +435,13 @@ export interface LevelMap {
   pickups: MapPickupSpawn[];
   barrels: MapBarrelSpawn[];
   enemies: MapEnemySpawn[];
+  skyTheme: SkyTheme;
+  /** Door kind code per cell (see DOOR_CODE) */
+  doorKindGrid: Uint8Array;
+  /** Story logs keyed by terminal cell index */
+  terminalLogs: Map<number, TerminalLog>;
+  zones: LevelZone[];
+  secretTotal: number;
 }
 
 export interface PlayerState {
@@ -389,13 +463,12 @@ export interface PlayerState {
   ammo: AmmoPool;
   unlockedWeapons: Record<WeaponId, boolean>;
   activeWeaponSlot: WeaponId;
+  keys: Record<KeyColor, boolean>;
   muzzleFlash: number;
   shakeAngleOffset: number;
   shakeZOffset: number;
-  /** Dramatic 0 HP death state */
   isDead: boolean;
   deathTimer: number;
-  /** Roll tilt angle in radians during death collapse */
   deathTiltRad: number;
   killerX: number | null;
   killerY: number | null;
@@ -414,6 +487,9 @@ export interface InputSnapshot {
   interactJustPressed: boolean;
   weaponCycleDelta: number;
   weaponSlotSelect: number | null;
+  /** Space bar is context-sensitive: interacts when focusing a door/terminal, fires otherwise */
+  spaceHeld: boolean;
+  spaceJustPressed: boolean;
 }
 
 export interface ControlSettings {
@@ -434,4 +510,35 @@ export interface RenderTelemetry {
   zoneName: string;
   enemiesKilled: number;
   enemiesTotal: number;
+}
+
+export type InteractionKind =
+  | 'door'
+  | 'key_door'
+  | 'locked_door'
+  | 'terminal'
+  | 'exit'
+  | 'secret';
+
+export interface InteractionFocus {
+  kind: InteractionKind;
+  gx: number;
+  gy: number;
+  cellIdx: number;
+  dist: number;
+  keyColor?: KeyColor;
+}
+
+export type InteractionResultType = 'door_opened' | 'locked' | 'terminal' | 'exit' | 'secret' | 'none';
+
+export interface InteractionResult {
+  type: InteractionResultType;
+  message?: string;
+  log?: TerminalLog;
+}
+
+export interface DevFlags {
+  godMode: boolean;
+  infiniteAmmo: boolean;
+  noclip: boolean;
 }

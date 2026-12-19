@@ -32,6 +32,7 @@ export class InputManager {
   // Weapon & action triggers
   private mouseFireHeld = false;
   private fireQueued = false;
+  private spaceQueued = false;
   private interactQueued = false;
   private weaponCycleDelta = 0;
   private weaponSlotSelect: number | null = null;
@@ -147,7 +148,8 @@ export class InputManager {
     }
 
     const kbSprint = this.keysDown.has('ShiftLeft') || this.keysDown.has('ShiftRight');
-    const kbFireHeld = this.keysDown.has('KeyF') || this.keysDown.has('Space');
+    const kbFireHeld = this.keysDown.has('KeyF');
+    const spaceHeld = this.keysDown.has('Space');
 
     const snapshot: InputSnapshot = {
       moveForward,
@@ -158,11 +160,14 @@ export class InputManager {
       fireJustPressed: this.fireQueued || touch.fireJustPressed,
       interactJustPressed: this.interactQueued || touch.interactJustPressed,
       weaponCycleDelta: this.weaponCycleDelta + touch.weaponCycleDelta,
-      weaponSlotSelect: this.weaponSlotSelect
+      weaponSlotSelect: this.weaponSlotSelect,
+      spaceHeld,
+      spaceJustPressed: this.spaceQueued
     };
 
     // Clear edge-triggered flags
     this.fireQueued = false;
+    this.spaceQueued = false;
     this.interactQueued = false;
     this.weaponCycleDelta = 0;
     this.weaponSlotSelect = null;
@@ -196,7 +201,10 @@ export class InputManager {
     return Boolean(
       target.closest('.pb-settings') ||
         target.closest('.pb-gear-btn') ||
-        target.closest('.pb-slot-btn')
+        target.closest('.pb-slot-btn') ||
+        target.closest('.pb-ui-btn') ||
+        target.closest('.pb-modal-card') ||
+        target.closest('.pb-dev-panel')
     );
   }
 
@@ -348,8 +356,10 @@ export class InputManager {
             this.interactQueued = true;
             break;
           case 'KeyF':
-          case 'Space':
             this.fireQueued = true;
+            break;
+          case 'Space':
+            this.spaceQueued = true;
             break;
           case 'KeyQ':
             this.weaponCycleDelta += 1;

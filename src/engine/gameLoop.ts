@@ -2,7 +2,13 @@ import { FirstPersonWeaponRenderer } from '../assets/weaponSprites';
 import { CombatManager } from '../combat/combatManager';
 import { EnemyManager } from '../entities/enemyManager';
 import { InputManager } from '../input/inputManager';
-import { RenderTelemetry, ResolutionMode } from '../types';
+import {
+  CampaignManager,
+  CampaignVictorySummary,
+  SectorStatsSummary
+} from '../levels/campaignManager';
+import { InteractionFocus, LevelMap, RenderTelemetry, ResolutionMode, TerminalLog, WeaponId } from '../types';
+import { AutomapOverlay } from './automapRenderer';
 import { Player } from './player';
 import { Raycaster } from './raycaster';
 import { World } from './world';
@@ -17,22 +23,38 @@ const AUTO_BASE_SHORT_AXIS = 288;
 
 export interface GameLoopCallbacks {
   onTelemetry?: (telemetry: RenderTelemetry) => void;
-  onFrameHudSync?: () => void;
+  onFrameHudSync?: (focus: InteractionFocus | null) => void;
   onHudMessage?: (message: string) => void;
+  onTerminalLog?: (log: TerminalLog) => void;
+  onIntermission?: (
+    stats: SectorStatsSummary,
+    nextBriefing: string,
+    onContinue: () => void
+  ) => void;
+  onCampaignVictory?: (
+    summary: CampaignVictorySummary,
+    onNewCampaign: () => void
+  ) => void;
+  onHideModals?: () => void;
 }
 
 export class GameLoop {
   private readonly canvas: HTMLCanvasElement;
+  private readonly campaign: CampaignManager;
   private readonly world: World;
   private readonly player: Player;
   private readonly enemies: EnemyManager;
   private readonly combat: CombatManager;
   private readonly raycaster: Raycaster;
   private readonly weaponRenderer: FirstPersonWeaponRenderer;
+  private readonly automap: AutomapOverlay;
   private readonly input: InputManager;
   private readonly callbacks: GameLoopCallbacks;
 
   private running = false;
+  private pausedForTransition = false;
+  private pendingNextSectorAction: (() => void) | null = null;
+
   private rafId = 0;
   private lastTimestamp = 0;
   private elapsedSeconds = 0;
@@ -48,25 +70,31 @@ export class GameLoop {
 
   constructor(
     canvas: HTMLCanvasElement,
+    campaign: CampaignManager,
     world: World,
     player: Player,
     enemies: EnemyManager,
     combat: CombatManager,
     raycaster: Raycaster,
     weaponRenderer: FirstPersonWeaponRenderer,
+    automap: AutomapOverlay,
     input: InputManager,
     callbacks: GameLoopCallbacks = {}
   ) {
     this.canvas = canvas;
+    this.campaign = campaign;
     this.world = world;
     this.player = player;
     this.enemies = enemies;
     this.combat = combat;
     this.raycaster = raycaster;
     this.weaponRenderer = weaponRenderer;
+    this.automap = automap;
     this.input = input;
     this.callbacks = callbacks;
     this.resolutionMode = input.getSettings().resolutionScaleMode;
+
+    this.campaign.saveSectorCheckpoint(this.player.state);
 
     this.applyViewportResolution();
     window.addEventListener('resize', () => this.applyViewportResolution());
@@ -74,28 +102,138 @@ export class GameLoop {
       setTimeout(() => this.applyViewportResolution(), 60);
     });
 
-    // Quick instant retry hotkey [R] on PC when player is dead (zero touch/mouse interference!)
+    // Global tactical hotkeys: [Tab / M] Automap, [R] Instant Retry on Death, [Enter / Space] Advance Intermission
     window.addEventListener('keydown', (e) => {
-      if (e.code === 'KeyR' && !e.repeat && this.player.state.isDead) {
+      if (e.code === 'Tab' || e.code === 'KeyM') {
+        e.preventDefault();
+        if (!this.pausedForTransition && !this.player.state.isDead) {
+          this.automap.toggle();
+        }
+        return;
+      }
+
+      if (e.code === 'KeyR' && !e.repeat && this.player.state.isDead && !this.pausedForTransition) {
         e.preventDefault();
         this.restartMission();
+        return;
+      }
+
+      if (
+        (e.code === 'Enter' || e.code === 'Space') &&
+        !e.repeat &&
+        this.pausedForTransition &&
+        this.pendingNextSectorAction
+      ) {
+        e.preventDefault();
+        const fn = this.pendingNextSectorAction;
+        this.pendingNextSectorAction = null;
+        fn();
       }
     });
   }
 
-  /** Resets player, doors, pickups, barrels, weapons & all 30 enemies instantaneously without page reload */
+  /** Triggered when Overlord Malakor's death sequence finishes */
+  triggerCampaignVictory(): void {
+    if (this.pausedForTransition) return;
+    this.pausedForTransition = true;
+
+    const summary = this.campaign.buildVictorySummary(
+      this.enemies.getKilledCount(),
+      this.enemies.getTotalCount(),
+      this.combat.getMapItemsCollected(),
+      this.combat.getMapItemsTotal(),
+      this.world.getSecretsFound(),
+      this.world.getSecretsTotal()
+    );
+
+    const startNewCampaign = (): void => {
+      const firstMap = this.campaign.resetWholeCampaign();
+      this.world.loadMap(firstMap);
+      this.player.reset(firstMap.spawnX, firstMap.spawnY, firstMap.spawnAngle);
+      this.campaign.saveSectorCheckpoint(this.player.state);
+      this.enemies.reset(firstMap.enemies);
+      this.combat.reset(firstMap, this.player.state.activeWeaponSlot);
+      this.pausedForTransition = false;
+      this.callbacks.onHudMessage?.(this.campaign.getCurrentNarrative().introBanner);
+      if (this.input.getMode() === 'pc') {
+        this.input.requestPointerLock();
+      }
+    };
+
+    this.pendingNextSectorAction = null;
+    this.callbacks.onCampaignVictory?.(summary, startNewCampaign);
+  }
+
+  /** Restarts current sector instantaneously, restoring player's sector-entry arsenal checkpoint */
   restartMission(): void {
     const map = this.world.map;
+    this.pausedForTransition = false;
+    this.pendingNextSectorAction = null;
+
     this.world.reset();
     this.player.reset(map.spawnX, map.spawnY, map.spawnAngle);
+    this.campaign.applyCheckpointToPlayer(this.player.state);
     this.enemies.reset(map.enemies);
-    this.combat.reset(map);
-    this.callbacks.onFrameHudSync?.();
-    this.callbacks.onHudMessage?.('MISIÓN REINICIADA // SECTOR B-4');
+    this.combat.reset(map, this.player.state.activeWeaponSlot);
+
+    this.callbacks.onFrameHudSync?.(null);
+    this.callbacks.onHudMessage?.(`REINTENTANDO ${map.name}`);
 
     if (this.input.getMode() === 'pc') {
       this.input.requestPointerLock();
     }
+  }
+
+  /**
+   * Developer Mode instant sector jump (IDLV1-IDLV4 / IDBOSS).
+   * Closes any active Intermission/Victory/Death modal, loads the target map, and optionally
+   * places the player directly inside the Level 4 Cathedral facing Overlord Malakor with full arsenal.
+   */
+  jumpToLevel(
+    levelIndex: number,
+    options?: { toBossArena?: boolean; grantFullLoadout?: boolean }
+  ): LevelMap {
+    this.callbacks.onHideModals?.();
+    this.pausedForTransition = false;
+    this.pendingNextSectorAction = null;
+
+    const p = this.player.state;
+    const targetMap = this.campaign.jumpToSector(levelIndex, p);
+
+    if (options?.grantFullLoadout) {
+      p.unlockedWeapons[WeaponId.CHAINSAW] = true;
+      p.unlockedWeapons[WeaponId.PISTOL] = true;
+      p.unlockedWeapons[WeaponId.SHOTGUN] = true;
+      p.unlockedWeapons[WeaponId.CHAINGUN] = true;
+      p.unlockedWeapons[WeaponId.PLASMA] = true;
+      p.unlockedWeapons[WeaponId.BFG] = true;
+      p.ammo.bullets = p.ammo.maxBullets;
+      p.ammo.shells = p.ammo.maxShells;
+      p.ammo.cells = p.ammo.maxCells;
+      p.health = Math.max(100, p.health);
+      p.armor = Math.max(100, p.armor);
+      p.keys = { blue: true, yellow: true, red: true };
+      p.activeWeaponSlot = WeaponId.PLASMA;
+    }
+
+    this.world.loadMap(targetMap);
+
+    if (options?.toBossArena && levelIndex === 3) {
+      // Directly inside Cathedral of the Breach facing south toward Overlord Malakor (16.0, 18.5)
+      p.x = 16.0;
+      p.y = 9.5;
+      p.angle = Math.PI * 0.5;
+      p.velX = 0;
+      p.velY = 0;
+      this.world.forceOpenDoor(16, 5);
+    }
+
+    this.campaign.saveSectorCheckpoint(p);
+    this.enemies.reset(targetMap.enemies);
+    this.combat.reset(targetMap, p.activeWeaponSlot);
+    this.callbacks.onFrameHudSync?.(null);
+
+    return targetMap;
   }
 
   setResolutionMode(mode: ResolutionMode): void {
@@ -113,6 +251,7 @@ export class GameLoop {
     if (this.running) return;
     this.running = true;
     this.lastTimestamp = performance.now();
+    this.callbacks.onHudMessage?.(this.campaign.getCurrentNarrative().introBanner);
     this.rafId = requestAnimationFrame(this.tick);
   }
 
@@ -127,23 +266,87 @@ export class GameLoop {
     const rawDtMs = now - this.lastTimestamp;
     this.lastTimestamp = now;
 
+    if (this.pausedForTransition) {
+      // Flush pending input deltas while Intermission / Victory modal is open
+      this.input.poll(0.016);
+      this.rafId = requestAnimationFrame(this.tick);
+      return;
+    }
+
     const dt = Math.min(0.05, Math.max(0.0001, rawDtMs * 0.001));
     this.elapsedSeconds += dt;
+    if (!this.player.state.isDead) {
+      this.campaign.tickSectorTime(dt);
+    }
 
     const frameStart = performance.now();
 
     // 1. Poll dual PC/Mobile controls
     const inputSnap = this.input.poll(dt);
 
-    // 2. Update Player physics, sliding wall + barrel + enemy collision & death camera collapse
-    const worldMsg = this.player.update(dt, inputSnap, this.world, (state) =>
-      this.combat.resolveEntityCollisions(state)
-    );
-    if (worldMsg) {
-      this.callbacks.onHudMessage?.(worldMsg);
+    // 2. Probe what interactive object (door, keycard lock, terminal, secret, exit) player is looking at
+    const preFocus = !this.player.state.isDead
+      ? this.world.probeFocus(
+          this.player.state.x,
+          this.player.state.y,
+          this.player.state.angle,
+          this.player.state.keys
+        )
+      : null;
+
+    // Context-sensitive Space bar on PC: interacts if focusing a door/terminal/switch/secret, fires otherwise!
+    if (preFocus !== null) {
+      if (inputSnap.spaceJustPressed) {
+        inputSnap.interactJustPressed = true;
+      }
+    } else {
+      if (inputSnap.spaceJustPressed) inputSnap.fireJustPressed = true;
+      if (inputSnap.spaceHeld) inputSnap.fireHeld = true;
     }
 
-    // 3. Update Combat & Enemy AI State Machines
+    // 3. Update Player physics, sliding collision & death camera collapse
+    this.player.update(
+      dt,
+      inputSnap,
+      this.world,
+      (state) => this.combat.resolveEntityCollisions(state),
+      this.combat.getDevFlags().noclip
+    );
+
+    // 4. Execute interaction if requested ([E], context [Space], or Mobile [USAR])
+    if (!this.player.state.isDead && inputSnap.interactJustPressed) {
+      const res = this.world.interact(
+        this.player.state.x,
+        this.player.state.y,
+        this.player.state.angle,
+        this.player.state.keys
+      );
+
+      if (res.message) {
+        this.callbacks.onHudMessage?.(res.message);
+      }
+      if (res.type === 'terminal' && res.log) {
+        this.callbacks.onTerminalLog?.(res.log);
+      } else if (res.type === 'exit') {
+        this.handleSectorExitTriggered();
+      }
+    }
+
+    // 5. Reveal Automap Fog-of-War & update World sliding doors (with enemy/barrel clearance!)
+    this.world.revealFogOfWar(
+      this.player.state.x,
+      this.player.state.y,
+      this.player.state.angle
+    );
+    this.world.update(
+      dt,
+      this.player.state.x,
+      this.player.state.y,
+      this.enemies.enemies,
+      this.combat.getBarrels()
+    );
+
+    // 6. Update Combat, Weapons, Pickups, Hazards, Enemies & Overlord Malakor Boss
     const combatMsg = this.combat.update(
       dt,
       this.elapsedSeconds,
@@ -155,20 +358,18 @@ export class GameLoop {
       this.callbacks.onHudMessage?.(combatMsg);
     }
 
-    // 4. Update World sliding doors
-    this.world.update(dt, this.player.state.x, this.player.state.y);
-
-    // 5. Render 2.5D scene + dynamic lights + Z-buffered enemies, corpses, barrels, pickups & particles
+    // 7. Render 2.5D raycasted scene + dynamic lights + Boss Phase 3 Fury ambient bias
     this.raycaster.render(
       this.world,
       this.player.state,
       this.elapsedSeconds,
       this.combat.getBillboards(),
       this.combat.particles.pool,
-      this.combat.getDynamicLights()
+      this.combat.getDynamicLights(),
+      this.combat.bossHudInfo.ambientBias
     );
 
-    // 6. Render crisp procedural first-person weapon viewmodel (lowers smoothly on death)
+    // 8. Render crisp procedural first-person weapon viewmodel
     if (this.combat.weaponState.switchOffset < 0.99) {
       this.weaponRenderer.render(
         this.raycaster.getContext(),
@@ -180,14 +381,62 @@ export class GameLoop {
       );
     }
 
-    // 7. Sync HUD counters, directional damage flashes & death screen
-    this.callbacks.onFrameHudSync?.();
+    // 9. Render Automap (if open) & sync HUD prompts/bars
+    this.automap.render(this.world, this.player.state);
+    const postFocus = !this.player.state.isDead
+      ? this.world.probeFocus(
+          this.player.state.x,
+          this.player.state.y,
+          this.player.state.angle,
+          this.player.state.keys
+        )
+      : null;
+    this.callbacks.onFrameHudSync?.(postFocus);
 
     const workMs = performance.now() - frameStart;
     this.updateTelemetryAndDynamicScale(rawDtMs, workMs);
 
     this.rafId = requestAnimationFrame(this.tick);
   };
+
+  private handleSectorExitTriggered(): void {
+    this.pausedForTransition = true;
+    const { stats, nextBriefing, hasNextSector } = this.campaign.completeCurrentSector(
+      this.enemies.getKilledCount(),
+      this.enemies.getTotalCount(),
+      this.combat.getMapItemsCollected(),
+      this.combat.getMapItemsTotal(),
+      this.world.getSecretsFound(),
+      this.world.getSecretsTotal()
+    );
+
+    if (!hasNextSector) {
+      this.pausedForTransition = false;
+      this.triggerCampaignVictory();
+      return;
+    }
+
+    const proceedToNext = (): void => {
+      const nextMap = this.campaign.advanceToNextSector(this.player.state);
+      this.world.loadMap(nextMap);
+      this.enemies.reset(nextMap.enemies);
+      this.combat.reset(nextMap, this.player.state.activeWeaponSlot);
+      this.pausedForTransition = false;
+      this.pendingNextSectorAction = null;
+      this.callbacks.onHudMessage?.(this.campaign.getCurrentNarrative().introBanner);
+      if (this.input.getMode() === 'pc') {
+        this.input.requestPointerLock();
+      }
+    };
+
+    this.pendingNextSectorAction = () => {
+      this.callbacks.onFrameHudSync?.(null);
+      // Also hide HUD modal if triggered via Enter/Space hotkey
+      document.getElementById('pb-next-lvl-btn')?.click();
+    };
+
+    this.callbacks.onIntermission?.(stats, nextBriefing, proceedToNext);
+  }
 
   private updateTelemetryAndDynamicScale(rawDtMs: number, workMs: number): void {
     if (rawDtMs > 0 && rawDtMs < 250) {

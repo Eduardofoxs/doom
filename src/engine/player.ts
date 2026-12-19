@@ -45,12 +45,12 @@ export class Player {
       fovBoost: 0,
       health: 100,
       maxHealth: 100,
-      armor: 50,
+      armor: 25,
       maxArmor: 200,
       ammo: {
-        bullets: 75,
-        shells: 14,
-        cells: 50,
+        bullets: 60,
+        shells: 10,
+        cells: 0,
         maxBullets: 200,
         maxShells: 50,
         maxCells: 300
@@ -64,6 +64,11 @@ export class Player {
         [WeaponId.BFG]: false
       },
       activeWeaponSlot: WeaponId.PISTOL,
+      keys: {
+        blue: false,
+        yellow: false,
+        red: false
+      },
       muzzleFlash: 0,
       shakeAngleOffset: 0,
       shakeZOffset: 0,
@@ -80,11 +85,11 @@ export class Player {
     dt: number,
     input: InputSnapshot,
     world: World,
-    resolveExtraCollisions?: (state: PlayerState) => void
-  ): string | null {
+    resolveExtraCollisions?: (state: PlayerState) => void,
+    noclip = false
+  ): void {
     const s = this.state;
 
-    // Dramatic 0 HP Death Collapse: camera falls to floor, tilts sideways & faces killer!
     if (s.isDead) {
       s.deathTimer += dt;
       const drop = Math.max(0, 1 - FRICTION * dt);
@@ -94,13 +99,11 @@ export class Player {
       s.y += s.velY * dt;
       this.resolveSlidingCollisions(world);
 
-      // Collapse eye height onto floor (z = 0.13) and roll camera ~13 degrees
       s.eyeZ += (0.13 - s.eyeZ) * Math.min(1, dt * 5.2);
       s.deathTiltRad += (0.225 - s.deathTiltRad) * Math.min(1, dt * 4.5);
       s.fovBoost *= Math.max(0, 1 - dt * 8);
       s.muzzleFlash = 0;
 
-      // Turn dying gaze smoothly toward the attacker (classic DOOM death cam!)
       if (s.killerX !== null && s.killerY !== null) {
         const targetAng = Math.atan2(s.killerY - s.y, s.killerX - s.x);
         let diff = targetAng - s.angle;
@@ -108,10 +111,8 @@ export class Player {
         while (diff < -Math.PI) diff += Math.PI * 2;
         s.angle += diff * Math.min(1, dt * 3.8);
       }
-      return null;
+      return;
     }
-
-    let hudMessage: string | null = null;
 
     // 1. Horizontal camera yaw rotation
     s.angle += input.lookDeltaX;
@@ -146,11 +147,17 @@ export class Player {
       }
     }
 
-    // 4. Integrate position and solve smooth sliding wall + entity collisions
+    // 4. Integrate position & solve smooth sliding wall + entity collisions (bypassed when IDCLIP noclip is active)
     s.x += s.velX * dt;
     s.y += s.velY * dt;
-    resolveExtraCollisions?.(s);
-    this.resolveSlidingCollisions(world);
+    if (noclip) {
+      const margin = 0.45;
+      s.x = Math.max(margin, Math.min(world.map.width - margin, s.x));
+      s.y = Math.max(margin, Math.min(world.map.height - margin, s.y));
+    } else {
+      resolveExtraCollisions?.(s);
+      this.resolveSlidingCollisions(world);
+    }
 
     // 5. Head-bob & dynamic sprint FOV feedback
     const groundSpeed = Math.hypot(s.velX, s.velY);
@@ -170,15 +177,6 @@ export class Player {
     s.fovBoost += (targetFovBoost - s.fovBoost) * Math.min(1, dt * 10);
 
     s.muzzleFlash = Math.max(0, s.muzzleFlash - dt * 11.0);
-
-    if (input.interactJustPressed) {
-      const interactMsg = world.interact(s.x, s.y, s.angle);
-      if (interactMsg) {
-        hudMessage = interactMsg;
-      }
-    }
-
-    return hudMessage;
   }
 
   private resolveSlidingCollisions(world: World): void {

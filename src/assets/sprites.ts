@@ -1,5 +1,7 @@
 import {
+  ENEMY_ARCHETYPE_COUNT,
   ENEMY_FRAMES_PER_ARCHETYPE,
+  KeyColor,
   LIGHT_LEVELS,
   SpriteId,
   TEX_SIZE,
@@ -448,11 +450,46 @@ function makeBfgProjectile(isLE: boolean): TextureFrame {
   return s.build();
 }
 
+function makeKeycardPickup(isLE: boolean, color: KeyColor): TextureFrame {
+  const s = new SpriteBuilder(isLE);
+  const palette =
+    color === 'blue'
+      ? { r: 45, g: 145, b: 255, hiR: 165, hiG: 225, hiB: 255 }
+      : color === 'yellow'
+        ? { r: 250, g: 198, b: 32, hiR: 255, hiG: 245, hiB: 155 }
+        : { r: 245, g: 45, b: 42, hiR: 255, hiG: 170, hiB: 165 };
+
+  // Radiant floor beacon underneath keycard so it stands out across dark corridors
+  for (let x = 16; x <= 48; x++) {
+    const glow = 1 - Math.abs(x - 32) / 17;
+    s.set(x, 59, palette.r * glow, palette.g * glow, palette.b * glow, 245);
+    s.set(x, 58, palette.hiR * glow * 0.6, palette.hiG * glow * 0.6, palette.hiB * glow * 0.6, 210);
+  }
+
+  // UAC Security Keycard body (x: 21..42, y: 33..55)
+  s.rect(20, 32, 24, 24, 24, 28, 36, 90);
+  s.rect(21, 33, 22, 22, palette.r, palette.g, palette.b, 235);
+  s.rect(22, 34, 20, 4, palette.hiR, palette.hiG, palette.hiB, 255);
+
+  // Dark magnetic stripe & gold microchip contacts
+  s.rect(22, 41, 20, 3, 28, 32, 40, 80);
+  s.rect(24, 46, 6, 6, 245, 205, 80, 230);
+  s.rect(25, 47, 4, 4, 255, 245, 170, 250);
+
+  // Glowing white clearance bars
+  s.rect(33, 47, 7, 2, 245, 250, 255, 255);
+  s.rect(33, 51, 5, 2, 245, 250, 255, 255);
+
+  return s.build();
+}
+
 export class ProceduralSpriteBank {
   private readonly frames: TextureFrame[];
 
   constructor(isLittleEndian: boolean) {
-    this.frames = new Array(SpriteId.ENEMY_SPRITE_BASE + 5 * ENEMY_FRAMES_PER_ARCHETYPE);
+    this.frames = new Array(
+      SpriteId.ENEMY_SPRITE_BASE + ENEMY_ARCHETYPE_COUNT * ENEMY_FRAMES_PER_ARCHETYPE
+    );
     this.frames[SpriteId.BARREL_IDLE_0] = makeBarrelIdle(isLittleEndian, 0);
     this.frames[SpriteId.BARREL_IDLE_1] = makeBarrelIdle(isLittleEndian, 1);
     this.frames[SpriteId.BARREL_EXP_0] = makeBarrelExplosion(isLittleEndian, 0);
@@ -478,13 +515,19 @@ export class ProceduralSpriteBank {
     this.frames[SpriteId.PROJ_PLASMA] = makePlasmaProjectile(isLittleEndian);
     this.frames[SpriteId.PROJ_BFG] = makeBfgProjectile(isLittleEndian);
 
-    // Enemy 2.5D projectiles
+    // Enemy & Boss 2.5D projectiles
     const enemyProjs = generateEnemyProjectileSprites(isLittleEndian);
     this.frames[SpriteId.PROJ_IMP_FIREBALL] = enemyProjs.impFireball;
     this.frames[SpriteId.PROJ_SPECTRE_ORB] = enemyProjs.spectreOrb;
     this.frames[SpriteId.PROJ_HELL_BOLT] = enemyProjs.hellBolt;
+    this.frames[SpriteId.PROJ_BOSS_ORB] = enemyProjs.bossOrb;
 
-    // 5 Enemy Archetypes x 9 animation frames
+    // Security Keycards (Blue, Yellow, Red)
+    this.frames[SpriteId.KEY_BLUE] = makeKeycardPickup(isLittleEndian, 'blue');
+    this.frames[SpriteId.KEY_YELLOW] = makeKeycardPickup(isLittleEndian, 'yellow');
+    this.frames[SpriteId.KEY_RED] = makeKeycardPickup(isLittleEndian, 'red');
+
+    // 6 Enemy Archetypes (including Overlord Malakor) x 9 animation frames
     const enemyFrames = generateAllEnemySprites(isLittleEndian);
     for (let i = 0; i < enemyFrames.length; i++) {
       this.frames[SpriteId.ENEMY_SPRITE_BASE + i] = enemyFrames[i];

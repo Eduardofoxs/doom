@@ -1,5 +1,6 @@
 import {
   LIGHT_LEVELS,
+  MAX_TEXTURE_ID,
   ProceduralTexture,
   SkyboxTexture,
   TEX_SIZE,
@@ -477,8 +478,12 @@ function generateVolcanicRock(isLE: boolean): TextureFrame {
 }
 
 /** 5. ARMORED_DOOR: UAC Hydraulic Blast Door with Hazard Chevrons & Status LEDs */
-function generateArmoredDoor(isLE: boolean): TextureFrame {
+type Rgb = { r: number; g: number; b: number };
+
+function generateArmoredDoor(isLE: boolean, accent?: Rgb): TextureFrame {
   const p = new PixelPainter(isLE);
+  const stripeCol: Rgb = accent ?? { r: 205, g: 158, b: 24 };
+  const lockCol: Rgb = accent ?? { r: 45, g: 240, b: 110 };
   for (let y = 0; y < 64; y++) {
     for (let x = 0; x < 64; x++) {
       const grain = tileFbm(x, y, 8, 701) * 18 - 9;
@@ -491,9 +496,10 @@ function generateArmoredDoor(isLE: boolean): TextureFrame {
       if ((y >= 3 && y <= 8) || (y >= 55 && y <= 60)) {
         const dir = x < 32 ? x + y : 63 - x + y;
         const yellow = ((dir >> 2) & 1) === 0;
-        r = yellow ? 205 : 26;
-        g = yellow ? 158 : 26;
-        b = yellow ? 24 : 30;
+        r = yellow ? stripeCol.r : 26;
+        g = yellow ? stripeCol.g : 26;
+        b = yellow ? stripeCol.b : 30;
+        if (yellow && accent) emit = 150;
       } else if (y < 3 || y > 60 || x < 3 || x > 60) {
         // Heavy dark outer seal
         r = 38;
@@ -538,13 +544,27 @@ function generateArmoredDoor(isLE: boolean): TextureFrame {
         g = border ? 35 : 58;
         b = border ? 40 : 64;
 
-        // Glowing green UAC unlock indicator bar
-        if (x >= 29 && x <= 34 && y >= 30 && y <= 33) {
-          r = 45;
-          g = 240;
-          b = 110;
+        // Glowing UAC lock indicator (green for standard doors, keycard color for locked doors)
+        const lockBig = accent !== undefined;
+        if (
+          x >= (lockBig ? 28 : 29) &&
+          x <= (lockBig ? 35 : 34) &&
+          y >= (lockBig ? 28 : 30) &&
+          y <= (lockBig ? 35 : 33)
+        ) {
+          r = lockCol.r;
+          g = lockCol.g;
+          b = lockCol.b;
           emit = 245;
         }
+      }
+
+      // Keycard doors: glowing vertical color strips on both door leaves
+      if (accent && (x === 6 || x === 7 || x === 56 || x === 57) && y >= 12 && y <= 51) {
+        r = accent.r;
+        g = accent.g;
+        b = accent.b;
+        emit = 225;
       }
 
       p.setPixel(x, y, r, g, b, emit);
@@ -554,30 +574,319 @@ function generateArmoredDoor(isLE: boolean): TextureFrame {
 }
 
 /** 6. DOOR_FRAME: Hydraulic Blast Door Track / Jamb */
-function generateDoorFrame(isLE: boolean): TextureFrame {
+function generateDoorFrame(isLE: boolean, accent?: Rgb): TextureFrame {
   const p = new PixelPainter(isLE);
+  const trim: Rgb = accent ?? { r: 185, g: 140, b: 24 };
   for (let y = 0; y < 64; y++) {
     for (let x = 0; x < 64; x++) {
       const grain = tileFbm(x, y, 8, 733) * 14 - 7;
       let r = 64 + grain;
       let g = 68 + grain;
       let b = 74 + grain;
+      let emit = 0;
 
       // Center recessed guide rail (x: 24..39)
       if (x >= 24 && x <= 39) {
-        const dark = (y & 3) < 2 ? 0.45 : 0.65;
-        r *= dark;
-        g *= dark;
-        b *= dark;
-      } else if (x >= 18 && x <= 22) {
+        if (accent) {
+          // Keycard jamb: bright emissive color-coded light column (clear lock indicator)
+          const band = (y & 7) === 0;
+          const edge = x === 24 || x === 39;
+          r = band || edge ? accent.r * 0.35 : accent.r;
+          g = band || edge ? accent.g * 0.35 : accent.g;
+          b = band || edge ? accent.b * 0.35 : accent.b;
+          emit = band || edge ? 60 : 235;
+        } else {
+          const dark = (y & 3) < 2 ? 0.45 : 0.65;
+          r *= dark;
+          g *= dark;
+          b *= dark;
+        }
+      } else if ((x >= 18 && x <= 22) || (accent && x >= 41 && x <= 45)) {
         // Caution trim along door track
         const stripe = ((y >> 2) & 1) === 0;
-        r = stripe ? 185 : 30;
-        g = stripe ? 140 : 30;
-        b = stripe ? 24 : 34;
+        r = stripe ? trim.r : 30;
+        g = stripe ? trim.g : 30;
+        b = stripe ? trim.b : 34;
+        if (stripe && accent) emit = 120;
       }
 
+      p.setPixel(x, y, r, g, b, emit);
+    }
+  }
+  return p.buildFrame();
+}
+
+/** 21. LAB_WALL: Dark sterile plasma-lab panels with teal strip lights & specimen tanks */
+function generateLabWall(isLE: boolean): TextureFrame {
+  const p = new PixelPainter(isLE);
+  for (let y = 0; y < 64; y++) {
+    for (let x = 0; x < 64; x++) {
+      const grain = tileFbm(x, y, 8, 2101) * 14 - 7;
+      let r = 38 + grain;
+      let g = 46 + grain;
+      let b = 56 + grain;
+      let emit = 0;
+
+      if (x === 0 || x === 32 || y === 0 || y === 42) {
+        r *= 0.45;
+        g *= 0.45;
+        b *= 0.5;
+      } else if (x === 1 || x === 33 || y === 1 || y === 43) {
+        r += 16;
+        g += 18;
+        b += 22;
+      }
+
+      // Teal fluorescent strip light
+      if (y >= 8 && y <= 10 && x >= 3 && x <= 60 && Math.abs(x - 32) > 1) {
+        const core = y === 9;
+        r = core ? 160 : 40;
+        g = core ? 255 : 190;
+        b = core ? 240 : 180;
+        emit = core ? 255 : 190;
+      }
+
+      // Twin specimen tanks with glowing bio-fluid
+      const inWin = ((x >= 7 && x <= 24) || (x >= 39 && x <= 56)) && y >= 15 && y <= 37;
+      if (inWin) {
+        const border = x === 7 || x === 24 || x === 39 || x === 56 || y === 15 || y === 37;
+        if (border) {
+          r = 24;
+          g = 28;
+          b = 34;
+          emit = 0;
+        } else {
+          const fluid = tileFbm(x, (y * 2) & 63, 8, 2111);
+          r = 14 + fluid * 24;
+          g = 64 + fluid * 80;
+          b = 52 + fluid * 44;
+          emit = 110 + fluid * 70;
+          if (hash2D(x, y, 2121) > 0.962) {
+            r = 175;
+            g = 255;
+            b = 205;
+            emit = 255;
+          }
+        }
+      }
+
+      // Lower ventilation grille
+      if (y >= 47 && y <= 58 && x >= 5 && x <= 58 && (y & 1) === 0) {
+        r *= 0.4;
+        g *= 0.42;
+        b *= 0.46;
+      }
+
+      p.setPixel(x, y, r, g, b, emit);
+    }
+  }
+  for (const rx of [3, 29, 36, 60]) {
+    p.drawRivet(rx, 3);
+    p.drawRivet(rx, 39);
+  }
+  return p.buildFrame();
+}
+
+/** 22. OBSIDIAN: Glassy black-violet throne masonry with crimson breach veins */
+function generateObsidian(isLE: boolean): TextureFrame {
+  const p = new PixelPainter(isLE);
+  for (let y = 0; y < 64; y++) {
+    const row = (y / 16) | 0;
+    const offset = (row & 1) * 16;
+    for (let x = 0; x < 64; x++) {
+      const sx = (x + offset) & 63;
+      const lx = sx % 32;
+      const ly = y % 16;
+      const v = tileVoronoi(x, y, 5, 2201);
+      const gloss = tileFbm(x, y, 8, 2211);
+
+      let r = 24 + gloss * 20;
+      let g = 15 + gloss * 10;
+      let b = 32 + gloss * 28;
+      let emit = 0;
+
+      if (v.f1 < 0.2) {
+        r += 14;
+        g += 8;
+        b += 24;
+      }
+
+      const mortar = lx === 0 || ly === 0;
+      if (mortar) {
+        r = 8;
+        g = 5;
+        b = 10;
+      } else if (lx === 1 || ly === 1) {
+        r += 22;
+        g += 14;
+        b += 32;
+      }
+
+      if (!mortar && v.edge < 0.05) {
+        const h = 1 - v.edge / 0.05;
+        r = 150 + h * 105;
+        g = 18 + h * 40;
+        b = 30 + h * 22;
+        emit = (140 + h * 115) | 0;
+      }
+
+      p.setPixel(x, y, r, g, b, emit);
+    }
+  }
+  return p.buildFrame();
+}
+
+/** 23. PORTAL_WALL: 8-frame animated swirling dimensional breach vortex */
+function generatePortalFrames(isLE: boolean, frameCount = 8): TextureFrame[] {
+  const frames: TextureFrame[] = [];
+  for (let f = 0; f < frameCount; f++) {
+    const phase = (f / frameCount) * Math.PI * 2;
+    const p = new PixelPainter(isLE);
+    for (let y = 0; y < 64; y++) {
+      for (let x = 0; x < 64; x++) {
+        if (x < 4 || x > 59 || y < 4 || y > 59) {
+          const gr = tileFbm(x, y, 8, 2301);
+          const edge = x === 4 || x === 59 || y === 4 || y === 59;
+          p.setPixel(x, y, 30 + gr * 22, 18 + gr * 10, 38 + gr * 22, edge ? 120 : 0, 3);
+          continue;
+        }
+        const dx = x - 31.5;
+        const dy = y - 31.5;
+        const rad = Math.hypot(dx, dy) / 28;
+        const ang = Math.atan2(dy, dx);
+        const swirl = Math.sin(ang * 3 + rad * 10 - phase);
+        const t = 0.5 + 0.5 * swirl;
+        const core = Math.max(0, 1 - rad * 1.7);
+
+        let r = 95 + t * 140 + core * 60;
+        let g = 8 + t * 26 + core * 170;
+        let b = 70 + t * 100 + core * 140;
+        if (hash2D(x, y, 2311 + f * 7) > 0.986) {
+          r = 255;
+          g = 235;
+          b = 255;
+        }
+        p.setPixel(x, y, r, g, b, 255, 4);
+      }
+    }
+    frames.push(p.buildFrame());
+  }
+  return frames;
+}
+
+/** 24/25. EXIT_SWITCH: Sector transit lever panel (OFF = red lamp / lever up, ON = green / lever down) */
+function generateExitSwitch(isLE: boolean, on: boolean): TextureFrame {
+  const p = new PixelPainter(isLE);
+  for (let y = 0; y < 64; y++) {
+    for (let x = 0; x < 64; x++) {
+      const grain = tileFbm(x, y, 8, 2401) * 14 - 7;
+      let r = 62 + grain;
+      let g = 66 + grain;
+      let b = 72 + grain;
+      if (x < 5 || x > 58) {
+        const stripe = ((x + y) >> 2) & 1;
+        r = stripe ? 28 : 205;
+        g = stripe ? 28 : 158;
+        b = stripe ? 30 : 24;
+      }
       p.setPixel(x, y, r, g, b);
+    }
+  }
+
+  // Housing box
+  for (let y = 10; y <= 54; y++) {
+    for (let x = 16; x <= 47; x++) {
+      const border = x === 16 || x === 47 || y === 10 || y === 54;
+      p.setPixel(x, y, border ? 22 : 34, border ? 24 : 36, border ? 28 : 42, 0, 2);
+    }
+  }
+
+  // Status lamp
+  const lamp: Rgb = on ? { r: 70, g: 255, b: 120 } : { r: 255, g: 50, b: 40 };
+  for (let y = 13; y <= 20; y++) {
+    for (let x = 26; x <= 37; x++) {
+      const core = y >= 15 && y <= 18 && x >= 28 && x <= 35;
+      p.setPixel(x, y, core ? 255 : lamp.r, core ? 255 : lamp.g, core ? 255 : lamp.b, 255, 0);
+    }
+  }
+  for (let x = 26; x <= 37; x++) {
+    p.setPixel(x, 15, lamp.r, lamp.g, lamp.b, 255, 0);
+  }
+
+  // Lever slot
+  for (let y = 24; y <= 49; y++) {
+    for (let x = 30; x <= 33; x++) {
+      p.setPixel(x, y, 8, 9, 12, 0, 0);
+    }
+  }
+
+  // Lever handle + knob
+  const knobY = on ? 44 : 25;
+  for (let y = knobY - 1; y <= knobY + 6; y++) {
+    for (let x = 25; x <= 38; x++) {
+      const shade = y === knobY - 1 ? 1.25 : y === knobY + 6 ? 0.6 : 1;
+      p.setPixel(x, y, 200 * shade, 40 * shade, 34 * shade, 40, 0);
+    }
+  }
+
+  // Glowing transit label stripes
+  for (let x = 20; x <= 43; x++) {
+    if ((x & 3) !== 0) {
+      p.setPixel(x, 51, lamp.r * 0.8, lamp.g * 0.8, lamp.b * 0.8, 200, 0);
+    }
+  }
+  return p.buildFrame();
+}
+
+/**
+ * Derives a secret sliding-wall variant from a base wall texture with SUBTLE hints:
+ * a faint misaligned hairline seam and a tiny scratched glyph near the lower corner.
+ */
+function deriveSecretVariant(base: TextureFrame, isLE: boolean, glyph: Rgb): TextureFrame {
+  const p = new PixelPainter(isLE);
+  for (let y = 0; y < 64; y++) {
+    for (let x = 0; x < 64; x++) {
+      const idx = (y << 6) + x;
+      const v = base.raw[idx];
+      if (v === 0) {
+        p.setTransparent(x, y);
+        continue;
+      }
+      const r = isLE ? v & 255 : v >>> 24;
+      const g = isLE ? (v >>> 8) & 255 : (v >>> 16) & 255;
+      const b = isLE ? (v >>> 16) & 255 : (v >>> 8) & 255;
+      p.setPixel(x, y, r, g, b, base.emissive[idx], 0);
+    }
+  }
+
+  const darken = (x: number, y: number, k: number): void => {
+    const c3 = ((y << 6) + x) * 3;
+    p.setPixel(x, y, p.rgb[c3] * k, p.rgb[c3 + 1] * k, p.rgb[c3 + 2] * k, p.emissive[(y << 6) + x], 0);
+  };
+
+  // Hint 1: faint hairline seam rectangle, offset 1px (panel doesn't sit flush)
+  for (let i = 7; i <= 57; i++) {
+    darken(i, 7, 0.72);
+    darken(i, 57, 0.72);
+    darken(7, i, 0.72);
+    darken(57, i, 0.72);
+  }
+
+  // Hint 2: tiny scratched glyph (three tally marks) near lower-right corner
+  for (let k = 0; k < 3; k++) {
+    for (let j = 0; j < 5; j++) {
+      const gx = 49 + k * 2;
+      const gy = 49 + j;
+      const c3 = ((gy << 6) + gx) * 3;
+      p.setPixel(
+        gx,
+        gy,
+        p.rgb[c3] * 0.55 + glyph.r * 0.45,
+        p.rgb[c3 + 1] * 0.55 + glyph.g * 0.45,
+        p.rgb[c3 + 2] * 0.55 + glyph.b * 0.45,
+        55,
+        0
+      );
     }
   }
   return p.buildFrame();
@@ -1113,19 +1422,127 @@ export function createProceduralTextureBank(): TextureBank {
   register(TextureId.FLOOR_STONE, 'Phobos Basalt Slab', [generateFloorStone(isLittleEndian)]);
   register(TextureId.CEIL_TECH, 'UAC Light Truss', [generateCeilTech(isLittleEndian)]);
 
-  const maxId = TextureId.CEIL_TECH;
-  const byId: (ProceduralTexture | undefined)[] = new Array(maxId + 1);
+  // Phase 4: keycard doors with color-coded glowing jambs
+  const BLUE: Rgb = { r: 50, g: 130, b: 255 };
+  const YELLOW: Rgb = { r: 255, g: 205, b: 40 };
+  const RED: Rgb = { r: 255, g: 45, b: 40 };
+  register(TextureId.DOOR_BLUE, 'Blue Keycard Door', [generateArmoredDoor(isLittleEndian, BLUE)]);
+  register(TextureId.DOOR_YELLOW, 'Yellow Keycard Door', [generateArmoredDoor(isLittleEndian, YELLOW)]);
+  register(TextureId.DOOR_RED, 'Red Keycard Door', [generateArmoredDoor(isLittleEndian, RED)]);
+  register(TextureId.FRAME_BLUE, 'Blue Door Jamb', [generateDoorFrame(isLittleEndian, BLUE)]);
+  register(TextureId.FRAME_YELLOW, 'Yellow Door Jamb', [generateDoorFrame(isLittleEndian, YELLOW)]);
+  register(TextureId.FRAME_RED, 'Red Door Jamb', [generateDoorFrame(isLittleEndian, RED)]);
+
+  // Campaign sector walls
+  register(TextureId.LAB_WALL, 'Plasma Lab Panels', [generateLabWall(isLittleEndian)]);
+  register(TextureId.OBSIDIAN, 'Breach Obsidian', [generateObsidian(isLittleEndian)]);
+  register(TextureId.PORTAL_WALL, 'Dimensional Portal', generatePortalFrames(isLittleEndian, 8), false, 10);
+  register(TextureId.EXIT_SWITCH, 'Exit Lever (Off)', [generateExitSwitch(isLittleEndian, false)]);
+  register(TextureId.EXIT_SWITCH_ON, 'Exit Lever (On)', [generateExitSwitch(isLittleEndian, true)]);
+
+  // Secret sliding walls (subtle hint variants derived from the surrounding wall material)
+  const baseFrame = (id: TextureId): TextureFrame => textures.get(id)!.frames[0];
+  const glyph: Rgb = { r: 210, g: 200, b: 170 };
+  register(TextureId.SECRET_TECH, 'Loose Tech Panel', [deriveSecretVariant(baseFrame(TextureId.TECH_WALL), isLittleEndian, glyph)]);
+  register(TextureId.SECRET_LAB, 'Loose Lab Panel', [deriveSecretVariant(baseFrame(TextureId.LAB_WALL), isLittleEndian, glyph)]);
+  register(TextureId.SECRET_ROCK, 'Hollow Basalt', [deriveSecretVariant(baseFrame(TextureId.VOLCANIC_ROCK), isLittleEndian, { r: 255, g: 150, b: 70 })]);
+  register(TextureId.SECRET_BRICK, 'Hollow Brickwork', [deriveSecretVariant(baseFrame(TextureId.HELL_BRICK), isLittleEndian, { r: 255, g: 170, b: 90 })]);
+  register(TextureId.SECRET_OBSIDIAN, 'Hollow Obsidian', [deriveSecretVariant(baseFrame(TextureId.OBSIDIAN), isLittleEndian, { r: 255, g: 90, b: 110 })]);
+
+  const byId: (ProceduralTexture | undefined)[] = new Array(MAX_TEXTURE_ID + 1);
   for (const [id, tex] of textures.entries()) {
     byId[id] = tex;
   }
 
   const skybox = generatePhobosSkybox(isLittleEndian);
+  const hellSky = generateHellSkybox(isLittleEndian);
 
   return {
     isLittleEndian,
     textures,
     byId,
     skybox,
+    skyboxes: { mars: skybox, hell: hellSky },
     fogColor: FOG_COLOR
   };
+}
+
+/** Crimson infernal sky with a swirling dimensional breach vortex & black spires (Sectors 3-4) */
+function generateHellSkybox(isLE: boolean): SkyboxTexture {
+  const width = 512;
+  const height = 160;
+  const pixels = new Uint32Array(width * height);
+  const pack = (r: number, g: number, b: number): number => {
+    const cr = clampByte(r);
+    const cg = clampByte(g);
+    const cb = clampByte(b);
+    return isLE
+      ? ((255 << 24) | (cb << 16) | (cg << 8) | cr) >>> 0
+      : ((cr << 24) | (cg << 16) | (cb << 8) | 255) >>> 0;
+  };
+
+  const far = new Float32Array(width);
+  const near = new Float32Array(width);
+  for (let x = 0; x < width; x++) {
+    const a = (x / width) * Math.PI * 2;
+    const f = Math.abs(Math.sin(a * 5) + 0.6 * Math.sin(a * 13 + 1.1));
+    const n = Math.abs(Math.sin(a * 7 + 0.4) + 0.5 * Math.cos(a * 17 + 2.3));
+    far[x] = 110 - Math.pow(f, 1.5) * 20 - Math.abs(Math.sin(a * 31)) * 6;
+    near[x] = 126 - Math.pow(n, 2.2) * 16 - Math.abs(Math.sin(a * 43 + 0.7)) * 5;
+  }
+
+  const vcx = 384;
+  const vcy = 52;
+  const vr = 46;
+
+  for (let y = 0; y < height; y++) {
+    const t = y / (height - 1);
+    for (let x = 0; x < width; x++) {
+      let r = 36 + Math.pow(t, 1.3) * 205;
+      let g = 5 + Math.pow(t, 2.0) * 92;
+      let b = 12 + t * 16 - Math.pow(t, 3) * 12;
+
+      if (y < 118 && hash2D(x, y, 5151) > 0.992) {
+        r += 130;
+        g += 70;
+        b += 12;
+      }
+
+      let dx = x - vcx;
+      if (dx > width / 2) dx -= width;
+      if (dx < -width / 2) dx += width;
+      const dy = y - vcy;
+      const d = Math.hypot(dx, dy * 1.15) / vr;
+      if (d < 1.45) {
+        const ang = Math.atan2(dy, dx);
+        const spiral = 0.5 + 0.5 * Math.sin(ang * 4 + d * 11);
+        const fall = Math.max(0, 1 - d / 1.45);
+        r += fall * (120 * spiral + 60);
+        g += fall * (22 * spiral);
+        b += fall * (150 * spiral + 20);
+        if (d < 0.28) {
+          const k = 1 - d / 0.28;
+          r = r * (1 - k) + 255 * k;
+          g = g * (1 - k) + 215 * k;
+          b = b * (1 - k) + 245 * k;
+        }
+      }
+
+      if (y >= far[x]) {
+        r = 46;
+        g = 10;
+        b = 12;
+      }
+      if (y >= near[x]) {
+        const rim = y - near[x] < 1.5 ? 1 : 0;
+        r = 14 + rim * 120;
+        g = 6 + rim * 40;
+        b = 8 + rim * 6;
+      }
+
+      const bayer = (BAYER_4X4[((y & 3) << 2) + (x & 3)] / 15 - 0.5) * 5;
+      pixels[y * width + x] = pack(r + bayer, g + bayer, b + bayer);
+    }
+  }
+  return { width, height, pixels };
 }

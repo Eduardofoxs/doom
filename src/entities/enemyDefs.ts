@@ -22,7 +22,7 @@ export const ENEMY_SPECS: Record<EnemyArchetype, EnemyArchetypeSpec> = {
     meleeDamage: 0,
     attackRange: 16.5,
     rangedDamage: 11,
-    windupSec: 0.36, // Clear visual red-orange laser telegraph before hitscan shot!
+    windupSec: 0.36,
     recoverSec: 0.38,
     cooldownSec: 1.2,
     bloodColor: 'red',
@@ -54,7 +54,7 @@ export const ENEMY_SPECS: Record<EnemyArchetype, EnemyArchetypeSpec> = {
     displayName: 'BESTIA DEMONÍACA',
     spriteBlockIndex: 2,
     maxHp: 165,
-    speed: 4.15, // Fast aggressive melee charger
+    speed: 4.15,
     radius: 0.34,
     scale: 0.86,
     floating: false,
@@ -110,6 +110,27 @@ export const ENEMY_SPECS: Record<EnemyArchetype, EnemyArchetypeSpec> = {
     recoverSec: 0.45,
     cooldownSec: 1.6,
     bloodColor: 'green',
+    dropsPickup: null
+  },
+  overlord: {
+    archetype: 'overlord',
+    displayName: 'OVERLORD MALAKOR',
+    spriteBlockIndex: 5,
+    maxHp: 2200,
+    speed: 2.35,
+    radius: 0.52,
+    scale: 1.68, // Colossal final boss towering over the arena
+    floating: false,
+    painChance: 0.07,
+    painDuration: 0.14,
+    meleeRange: 1.95,
+    meleeDamage: 38,
+    attackRange: 26.0,
+    rangedDamage: 24,
+    windupSec: 0.58,
+    recoverSec: 0.42,
+    cooldownSec: 1.55,
+    bloodColor: 'red',
     dropsPickup: null
   }
 };

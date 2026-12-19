@@ -148,7 +148,8 @@ export class Raycaster {
     elapsedSeconds: number,
     billboards: readonly BillboardSprite[] = [],
     particles: readonly Particle25D[] = [],
-    dynamicLights: readonly DynamicLight[] = []
+    dynamicLights: readonly DynamicLight[] = [],
+    ambientLightBias = 0
   ): void {
     const w = this.width;
     const h = this.height;
@@ -169,7 +170,7 @@ export class Raycaster {
     const texById = this.textures.byId;
     const fallbackFrame = texById[TextureId.TECH_WALL]!.frames[0];
 
-    const sky = this.textures.skybox;
+    const sky = this.textures.skyboxes[map.skyTheme] ?? this.textures.skybox;
     const skyW = sky.width;
     const skyMaskX = skyW - 1;
     const skyH = sky.height;
@@ -223,8 +224,10 @@ export class Raycaster {
 
     const lavaTex = texById[TextureId.LAVA]!;
     const acidTex = texById[TextureId.ACID]!;
+    const portalTex = texById[TextureId.PORTAL_WALL]!;
     const lavaFrameIdx = ((elapsedSeconds * lavaTex.fps) | 0) % lavaTex.frames.length;
     const acidFrameIdx = ((elapsedSeconds * acidTex.fps) | 0) % acidTex.frames.length;
+    const portalFrameIdx = ((elapsedSeconds * portalTex.fps) | 0) % portalTex.frames.length;
 
     const invTwoPi = 1 / (Math.PI * 2);
     const skyVScale = (skyH * 0.78) / Math.max(80, projPlaneDist * 0.62);
@@ -270,11 +273,12 @@ export class Raycaster {
       let hitWorldX = posX;
       let hitWorldY = posY;
       let prevCellIdx = ((mapY & mapMaskY) << mapShift) + (mapX & mapMaskX);
-      let prevWasDoor = false;
+      let prevDoorFrameTex = TextureId.NONE;
 
       for (let step = 0; step < MAX_DDA_STEPS; step++) {
         prevCellIdx = ((mapY & mapMaskY) << mapShift) + (mapX & mapMaskX);
-        prevWasDoor = wallGrid[prevCellIdx] === TextureId.ARMORED_DOOR;
+        const prevDoor = world.getDoorAtIndex(prevCellIdx);
+        prevDoorFrameTex = prevDoor ? prevDoor.frameTexture : TextureId.NONE;
 
         if (sideDistX < sideDistY) {
           sideDistX += deltaDistX;
@@ -298,12 +302,34 @@ export class Raycaster {
         const wallId = wallGrid[cellIdx];
         if (wallId === TextureId.NONE) continue;
 
-        // 1. Recessed Sliding Blast Door check
-        if (wallId === TextureId.ARMORED_DOOR) {
-          const door = world.getDoorAtIndex(cellIdx);
-          const openOffset = door ? door.openOffset : 0;
+        // 1. Interactive Sliding Doors (Normal, Blue/Yellow/Red Keycard Doors & Flush Secret Walls)
+        const door = world.getDoorAtIndex(cellIdx);
+        if (door !== undefined) {
+          const openOffset = door.openOffset;
           if (openOffset >= 0.99) continue;
 
+          if (door.kind === 'secret') {
+            // Flush secret wall: looks identical in plane to surrounding walls until slid open!
+            const secDist = side === 0 ? sideDistX - deltaDistX : sideDistY - deltaDistY;
+            if (secDist <= 0.03) continue;
+
+            const hitCoord = side === 0 ? posY + rayDirY * secDist : posX + rayDirX * secDist;
+            const localU = hitCoord - Math.floor(hitCoord);
+            if (localU < openOffset) continue;
+
+            perpWallDist = secDist;
+            hitWallId = door.texture;
+            hitWorldX = posX + rayDirX * secDist;
+            hitWorldY = posY + rayDirY * secDist;
+            wallTexX = ((localU - openOffset) * TEX_SIZE) | 0;
+            if ((side === 0 && rayDirX < 0) || (side === 1 && rayDirY > 0)) {
+              wallTexX = TEX_MASK - wallTexX;
+            }
+            wallTexX &= TEX_MASK;
+            break;
+          }
+
+          // Recessed Blast / Keycard Door
           const doorDist =
             side === 0 ? sideDistX - deltaDistX * 0.5 : sideDistY - deltaDistY * 0.5;
           if (doorDist <= 0.03) continue;
@@ -320,7 +346,7 @@ export class Raycaster {
           if (localU < openOffset) continue;
 
           perpWallDist = doorDist;
-          hitWallId = TextureId.ARMORED_DOOR;
+          hitWallId = door.texture;
           hitWorldX = posX + rayDirX * doorDist;
           hitWorldY = posY + rayDirY * doorDist;
           wallTexX = ((localU - openOffset) * TEX_SIZE) | 0;
@@ -366,11 +392,11 @@ export class Raycaster {
           continue;
         }
 
-        // 3. Solid Wall hit
+        // 3. Solid Wall hit (automatically apply color-coded door jamb frame if adjacent to a door!)
         perpWallDist = side === 0 ? sideDistX - deltaDistX : sideDistY - deltaDistY;
         if (perpWallDist < 0.04) perpWallDist = 0.04;
 
-        hitWallId = prevWasDoor ? TextureId.DOOR_FRAME : wallId;
+        hitWallId = prevDoorFrameTex !== TextureId.NONE ? prevDoorFrameTex : wallId;
         hitWorldX = posX + rayDirX * perpWallDist;
         hitWorldY = posY + rayDirY * perpWallDist;
 
@@ -439,7 +465,7 @@ export class Raycaster {
             dynLightCount > 0
               ? this.sampleDynamicLights(wx, wy, dynamicLights, dynLightCount)
               : 0;
-          let light = lightGrid[mIdx] - ceilFogTbl[y] - 2 + dynBoost;
+          let light = lightGrid[mIdx] - ceilFogTbl[y] - 2 + dynBoost + ambientLightBias;
           if (light < 0) light = 0;
           else if (light >= LIGHT_LEVELS) light = LIGHT_LEVELS - 1;
 
@@ -450,7 +476,13 @@ export class Raycaster {
 
       // --- PASS B: SOLID WALL VERTICAL STRIPE ---
       if (drawEnd >= drawStart) {
-        const wallFrame = this.resolveFrame(hitWallId, lavaFrameIdx, acidFrameIdx, fallbackFrame);
+        const wallFrame = this.resolveFrame(
+          hitWallId,
+          lavaFrameIdx,
+          acidFrameIdx,
+          portalFrameIdx,
+          fallbackFrame
+        );
         const ambient = lightGrid[prevCellIdx];
         const dirPenalty = side === 1 ? 4 : 0;
         const fogPenalty = (perpWallDist * FOG_DISTANCE_SCALE) | 0;
@@ -459,7 +491,7 @@ export class Raycaster {
             ? this.sampleDynamicLights(hitWorldX, hitWorldY, dynamicLights, dynLightCount)
             : 0;
 
-        let wallLight = ambient - dirPenalty - fogPenalty + dynBoost;
+        let wallLight = ambient - dirPenalty - fogPenalty + dynBoost + ambientLightBias;
         if (wallLight < 0) wallLight = 0;
         else if (wallLight >= LIGHT_LEVELS) wallLight = LIGHT_LEVELS - 1;
 
@@ -494,7 +526,13 @@ export class Raycaster {
         const mIdx = (cy << mapShift) + cx;
         const floorId = floorGrid[mIdx];
 
-        const fFrame = this.resolveFrame(floorId, lavaFrameIdx, acidFrameIdx, fallbackFrame);
+        const fFrame = this.resolveFrame(
+          floorId,
+          lavaFrameIdx,
+          acidFrameIdx,
+          portalFrameIdx,
+          fallbackFrame
+        );
         const tx = ((wx * TEX_SIZE) | 0) & TEX_MASK;
         const ty = ((wy * TEX_SIZE) | 0) & TEX_MASK;
 
@@ -502,7 +540,7 @@ export class Raycaster {
           dynLightCount > 0
             ? this.sampleDynamicLights(wx, wy, dynamicLights, dynLightCount)
             : 0;
-        let light = lightGrid[mIdx] - floorFogTbl[y] + dynBoost;
+        let light = lightGrid[mIdx] - floorFogTbl[y] + dynBoost + ambientLightBias;
         if (light < 0) light = 0;
         else if (light >= LIGHT_LEVELS) light = LIGHT_LEVELS - 1;
 
@@ -810,6 +848,7 @@ export class Raycaster {
     id: number,
     lavaFrameIdx: number,
     acidFrameIdx: number,
+    portalFrameIdx: number,
     fallback: TextureFrame
   ): TextureFrame {
     if (id === TextureId.LAVA) {
@@ -817,6 +856,9 @@ export class Raycaster {
     }
     if (id === TextureId.ACID) {
       return this.textures.byId[TextureId.ACID]!.frames[acidFrameIdx];
+    }
+    if (id === TextureId.PORTAL_WALL) {
+      return this.textures.byId[TextureId.PORTAL_WALL]!.frames[portalFrameIdx];
     }
     const tex = this.textures.byId[id];
     return tex ? tex.frames[0] : fallback;

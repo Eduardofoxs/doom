@@ -42,6 +42,7 @@ export interface EnemyAttackCallbacks {
     damage: number
   ) => void;
   onEnemyMeleePlayer: (attacker: EnemyEntity, damage: number, attackerName: string) => void;
+  onBossRangedAttack?: (attacker: EnemyEntity, angleToTarget: number) => void;
   onSpawnBloodBurst: (
     x: number,
     y: number,
@@ -55,7 +56,9 @@ export interface EnemyAttackCallbacks {
 export class EnemyManager {
   readonly enemies: EnemyEntity[] = [];
   private readonly byId = new Map<number, EnemyEntity>();
-  private killedCount = 0;
+  private baseEnemyTotal = 0;
+  private baseKilledCount = 0;
+  private nextId = 1;
 
   constructor(spawns: readonly MapEnemySpawn[]) {
     this.reset(spawns);
@@ -64,49 +67,97 @@ export class EnemyManager {
   reset(spawns: readonly MapEnemySpawn[]): void {
     this.enemies.length = 0;
     this.byId.clear();
-    this.killedCount = 0;
+    this.baseEnemyTotal = spawns.length;
+    this.baseKilledCount = 0;
+    this.nextId = 1;
 
     for (let i = 0; i < spawns.length; i++) {
       const sp = spawns[i];
-      const spec = ENEMY_SPECS[sp.archetype];
-      const entity: EnemyEntity = {
-        id: i + 1,
-        archetype: sp.archetype,
-        x: sp.x,
-        y: sp.y,
-        zOffset: spec.floating ? 0.15 : 0,
-        velX: 0,
-        velY: 0,
-        angle: sp.angle ?? Math.PI,
-        hp: spec.maxHp,
-        maxHp: spec.maxHp,
-        radius: spec.radius,
-        aiState: 'IDLE',
-        stateTimer: 0,
-        attackCooldown: 0.35 + (i % 5) * 0.12,
-        attackDidFire: false,
-        walkCycle: 0,
-        painFlashTimer: 0,
-        painTint: 'white',
-        targetEnemyId: null,
-        losCheckCooldown: (i % 6) * 0.03,
-        aiSeed: i * 1.73
-      };
-      this.enemies.push(entity);
-      this.byId.set(entity.id, entity);
+      this.createEnemyEntity(sp.archetype, sp.x, sp.y, sp.angle ?? Math.PI, false);
     }
+  }
+
+  /** Spawns a reinforcement enemy summoned by Overlord Malakor (alerted immediately!) */
+  spawnSummonedReinforcement(
+    archetype: EnemyArchetype,
+    x: number,
+    y: number,
+    angle: number
+  ): EnemyEntity {
+    const entity = this.createEnemyEntity(archetype, x, y, angle, true);
+    entity.aiState = 'CHASE';
+    entity.attackCooldown = 0.45;
+    return entity;
+  }
+
+  private createEnemyEntity(
+    archetype: EnemyArchetype,
+    x: number,
+    y: number,
+    angle: number,
+    summoned: boolean
+  ): EnemyEntity {
+    const id = this.nextId++;
+    const spec = ENEMY_SPECS[archetype];
+    const entity: EnemyEntity = {
+      id,
+      archetype,
+      x,
+      y,
+      zOffset: spec.floating ? 0.15 : 0,
+      velX: 0,
+      velY: 0,
+      angle,
+      hp: spec.maxHp,
+      maxHp: spec.maxHp,
+      radius: spec.radius,
+      aiState: 'IDLE',
+      stateTimer: 0,
+      attackCooldown: 0.35 + (id % 5) * 0.12,
+      attackDidFire: false,
+      walkCycle: 0,
+      painFlashTimer: 0,
+      painTint: 'white',
+      targetEnemyId: null,
+      losCheckCooldown: (id % 6) * 0.03,
+      aiSeed: id * 1.73,
+      summoned,
+      isBoss: archetype === 'overlord',
+      speedScale: 1,
+      cooldownScale: 1,
+      windupScale: 1
+    };
+    this.enemies.push(entity);
+    this.byId.set(id, entity);
+    return entity;
   }
 
   getEnemyById(id: number): EnemyEntity | undefined {
     return this.byId.get(id);
   }
 
+  getBoss(): EnemyEntity | null {
+    for (let i = 0; i < this.enemies.length; i++) {
+      if (this.enemies[i].isBoss) return this.enemies[i];
+    }
+    return null;
+  }
+
+  getActiveSummonCount(): number {
+    let count = 0;
+    for (let i = 0; i < this.enemies.length; i++) {
+      const e = this.enemies[i];
+      if (e.summoned && e.aiState !== 'DEAD') count++;
+    }
+    return count;
+  }
+
   getKilledCount(): number {
-    return this.killedCount;
+    return this.baseKilledCount;
   }
 
   getTotalCount(): number {
-    return this.enemies.length;
+    return this.baseEnemyTotal;
   }
 
   /** Wakes up IDLE enemies within hearing distance when player shoots or a barrel explodes */
@@ -121,8 +172,8 @@ export class EnemyManager {
       const dSq = dx * dx + dy * dy;
       if (dSq > rSq) continue;
 
-      // Immediate room wakes unconditionally; farther rooms wake if sound has corridor line-of-sight
-      if (dSq < 42 || this.hasLineOfSight(srcX, srcY, e.x, e.y, world)) {
+      // Never wake enemies locked behind closed doors unless line-of-sight is open!
+      if (this.hasLineOfSight(srcX, srcY, e.x, e.y, world)) {
         e.aiState = 'ALERT';
         e.stateTimer = 0.15 + Math.random() * 0.1;
         e.angle = Math.atan2(srcY - e.y, srcX - e.x);
@@ -130,10 +181,6 @@ export class EnemyManager {
     }
   }
 
-  /**
-   * Applies damage, knockback, hitstun/PAIN chance, death transition & Infighting target switch!
-   * Returns true if the hit killed the enemy.
-   */
   damageEnemy(
     enemy: EnemyEntity,
     damage: number,
@@ -147,37 +194,52 @@ export class EnemyManager {
 
     const spec = ENEMY_SPECS[enemy.archetype];
 
-    // Classic DOOM rule: projectiles from the exact same demon species don't hurt each other (except Trooper bullets!)
-    if (
-      typeof attacker === 'object' &&
-      attacker.archetype === enemy.archetype &&
-      attacker.archetype !== 'trooper'
-    ) {
-      return false;
+    // Projectiles from the exact same demon species or boss -> summon don't hurt each other
+    if (typeof attacker === 'object') {
+      if (
+        (attacker.archetype === enemy.archetype && attacker.archetype !== 'trooper') ||
+        attacker.isBoss ||
+        enemy.isBoss
+      ) {
+        if (attacker.isBoss || enemy.isBoss) {
+          // Boss doesn't get distracted infighting minions, and minions remain loyal to Malakor
+          if (enemy.isBoss) return false;
+        } else {
+          return false;
+        }
+      }
     }
 
     enemy.hp -= damage;
     enemy.painFlashTimer = 0.11;
     enemy.painTint = damage >= 30 ? 'white' : enemy.painTint === 'white' ? 'red' : 'white';
 
-    // Apply physical knockback impulse (heavier tanks resist knockback)
-    const massFactor = spec.maxHp >= 400 ? 0.32 : spec.maxHp >= 160 ? 0.58 : 1.0;
+    const massFactor = enemy.isBoss
+      ? 0.12
+      : spec.maxHp >= 400
+        ? 0.32
+        : spec.maxHp >= 160
+          ? 0.58
+          : 1.0;
     enemy.velX += knockDirX * knockForce * massFactor;
     enemy.velY += knockDirY * knockForce * massFactor;
 
-    // Wake up immediately if idle
     if (enemy.aiState === 'IDLE') {
       enemy.aiState = 'CHASE';
       enemy.stateTimer = 0;
     }
 
-    // Classic Infighting: if hit by another enemy of a DIFFERENT archetype, turn and fight them!
-    if (typeof attacker === 'object' && attacker.id !== enemy.id && attacker.aiState !== 'DEAD') {
-      if (attacker.archetype !== enemy.archetype) {
-        enemy.targetEnemyId = attacker.id;
-      }
+    // Classic Infighting between different non-boss species
+    if (
+      !enemy.isBoss &&
+      typeof attacker === 'object' &&
+      !attacker.isBoss &&
+      attacker.id !== enemy.id &&
+      attacker.aiState !== 'DEAD' &&
+      attacker.archetype !== enemy.archetype
+    ) {
+      enemy.targetEnemyId = attacker.id;
     } else if (attacker === 'player' && enemy.targetEnemyId !== null) {
-      // Player aggro override chance if player shoots an infighting monster heavily
       if (Math.random() < 0.45) {
         enemy.targetEnemyId = null;
       }
@@ -188,14 +250,16 @@ export class EnemyManager {
       enemy.aiState = 'DEAD';
       enemy.stateTimer = 0;
       enemy.targetEnemyId = null;
-      this.killedCount++;
+      if (!enemy.summoned) {
+        this.baseKilledCount++;
+      }
 
       callbacks.onSpawnBloodBurst(
         enemy.x,
         enemy.y,
         0.42 + enemy.zOffset,
         spec.bloodColor,
-        24
+        enemy.isBoss ? 44 : 24
       );
 
       if (spec.dropsPickup) {
@@ -204,8 +268,12 @@ export class EnemyManager {
       return true;
     }
 
-    // Probabilistic Pain/Hitstun state (interrupts enemy attack windup!)
-    const effectivePainChance = damage >= 60 ? Math.min(1, spec.painChance + 0.35) : spec.painChance;
+    const effectivePainChance = enemy.isBoss
+      ? spec.painChance
+      : damage >= 60
+        ? Math.min(1, spec.painChance + 0.35)
+        : spec.painChance;
+
     if (Math.random() < effectivePainChance) {
       enemy.aiState = 'PAIN';
       enemy.stateTimer = spec.painDuration;
@@ -215,7 +283,6 @@ export class EnemyManager {
     return false;
   }
 
-  /** Prevents the living player from walking through living enemies */
   resolvePlayerEnemyCollisions(player: PlayerState): void {
     if (player.isDead) return;
 
@@ -234,10 +301,11 @@ export class EnemyManager {
         const nx = dx / d;
         const ny = dy / d;
 
-        player.x += nx * overlap * 0.75;
-        player.y += ny * overlap * 0.75;
-        e.x -= nx * overlap * 0.25;
-        e.y -= ny * overlap * 0.25;
+        const playerShare = e.isBoss ? 0.92 : 0.75;
+        player.x += nx * overlap * playerShare;
+        player.y += ny * overlap * playerShare;
+        e.x -= nx * overlap * (1 - playerShare);
+        e.y -= ny * overlap * (1 - playerShare);
 
         const vn = player.velX * nx + player.velY * ny;
         if (vn < 0) {
@@ -248,7 +316,6 @@ export class EnemyManager {
     }
   }
 
-  /** Updates all enemy AI state machines, navigation, separation, attacks & animations */
   update(
     dt: number,
     elapsedSeconds: number,
@@ -260,6 +327,9 @@ export class EnemyManager {
     for (let i = 0; i < this.enemies.length; i++) {
       const e = this.enemies[i];
       const spec = ENEMY_SPECS[e.archetype];
+      const effSpeed = spec.speed * e.speedScale;
+      const effWindup = spec.windupSec * e.windupScale;
+      const effCooldown = spec.cooldownSec * e.cooldownScale;
 
       if (e.painFlashTimer > 0) {
         e.painFlashTimer = Math.max(0, e.painFlashTimer - dt);
@@ -268,7 +338,6 @@ export class EnemyManager {
         e.attackCooldown = Math.max(0, e.attackCooldown - dt);
       }
 
-      // Floating vertical hover for Spectre, smooth fall to floor when DEAD
       if (spec.floating) {
         if (e.aiState === 'DEAD') {
           e.zOffset = Math.max(0, e.zOffset - dt * 0.55);
@@ -277,10 +346,8 @@ export class EnemyManager {
         }
       }
 
-      // --- STATE: DEAD ---
       if (e.aiState === 'DEAD') {
         e.stateTimer += dt;
-        // Slide corpse momentum briefly to rest
         if (Math.abs(e.velX) > 0.01 || Math.abs(e.velY) > 0.01) {
           e.x += e.velX * dt;
           e.y += e.velY * dt;
@@ -292,7 +359,6 @@ export class EnemyManager {
         continue;
       }
 
-      // --- STATE: PAIN (Hitstun) ---
       if (e.aiState === 'PAIN') {
         e.stateTimer -= dt;
         this.applyKnockbackAndSlide(e, dt, player, barrels, world);
@@ -304,29 +370,27 @@ export class EnemyManager {
         continue;
       }
 
-      // Resolve current combat target (Rival Enemy for Infighting, or Player)
       const target = this.resolveTarget(e, player);
 
-      // --- STATE: IDLE ---
       if (e.aiState === 'IDLE') {
         this.applyKnockbackAndSlide(e, dt, player, barrels, world);
         if (player.isDead) continue;
 
         e.losCheckCooldown -= dt;
         if (e.losCheckCooldown <= 0) {
-          e.losCheckCooldown = 0.18;
+          e.losCheckCooldown = 0.16;
           const dx = player.x - e.x;
           const dy = player.y - e.y;
           const distSq = dx * dx + dy * dy;
+          const sightSq = e.isBoss ? 680 : 380;
 
-          if (distSq <= 380) {
+          if (distSq <= sightSq) {
             const toPlayerAngle = Math.atan2(dy, dx);
             const angleDiff = Math.abs(this.normalizeAngle(toPlayerAngle - e.angle));
-            // 210-degree vision cone OR 3.0u 360-degree proximity sense
-            if (distSq < 9.0 || angleDiff < 1.85) {
+            if (e.isBoss || distSq < 9.0 || angleDiff < 1.85) {
               if (this.hasLineOfSight(e.x, e.y, player.x, player.y, world)) {
                 e.aiState = 'ALERT';
-                e.stateTimer = 0.18;
+                e.stateTimer = e.isBoss ? 0.28 : 0.18;
                 e.angle = toPlayerAngle;
               }
             }
@@ -335,7 +399,6 @@ export class EnemyManager {
         continue;
       }
 
-      // --- STATE: ALERT ---
       if (e.aiState === 'ALERT') {
         e.stateTimer -= dt;
         if (target) {
@@ -344,12 +407,11 @@ export class EnemyManager {
         if (e.stateTimer <= 0) {
           e.aiState = 'CHASE';
           e.stateTimer = 0;
-          this.wakeNearbySquadmates(e);
+          this.wakeNearbySquadmates(e, world);
         }
         continue;
       }
 
-      // If no valid living target (e.g. player died and no infighting rival), return to idle stance
       if (!target) {
         e.aiState = 'IDLE';
         continue;
@@ -360,31 +422,29 @@ export class EnemyManager {
       const dist = Math.hypot(toX, toY);
       const angleToTarget = Math.atan2(toY, toX);
 
-      // --- STATE: ATTACK ---
       if (e.aiState === 'ATTACK') {
         e.stateTimer += dt;
         e.angle = angleToTarget;
 
-        // Apply slight lunge momentum for Demon Beast during bite
         if (e.archetype === 'demon' && !e.attackDidFire) {
-          e.velX = Math.cos(angleToTarget) * spec.speed * 1.15;
-          e.velY = Math.sin(angleToTarget) * spec.speed * 1.15;
+          e.velX = Math.cos(angleToTarget) * effSpeed * 1.15;
+          e.velY = Math.sin(angleToTarget) * effSpeed * 1.15;
         } else {
           e.velX *= Math.max(0, 1 - dt * 10);
           e.velY *= Math.max(0, 1 - dt * 10);
         }
         this.applyKnockbackAndSlide(e, dt, player, barrels, world);
 
-        if (!e.attackDidFire && e.stateTimer >= spec.windupSec) {
+        if (!e.attackDidFire && e.stateTimer >= effWindup) {
           e.attackDidFire = true;
           this.executeAttackStrike(e, spec, target, dist, angleToTarget, callbacks);
         }
 
-        if (e.stateTimer >= spec.windupSec + spec.recoverSec) {
+        if (e.stateTimer >= effWindup + spec.recoverSec) {
           e.aiState = 'CHASE';
           e.stateTimer = 0;
           e.attackDidFire = false;
-          e.attackCooldown = spec.cooldownSec * (0.82 + Math.random() * 0.38);
+          e.attackCooldown = effCooldown * (0.82 + Math.random() * 0.36);
         }
         continue;
       }
@@ -392,13 +452,11 @@ export class EnemyManager {
       // --- STATE: CHASE ---
       e.angle = angleToTarget;
 
-      // Check if ready to enter ATTACK state
       const inMelee = spec.meleeRange > 0 && dist <= spec.meleeRange;
       const inRanged = dist <= spec.attackRange && e.attackCooldown <= 0;
 
       if ((inMelee || inRanged) && this.hasLineOfSight(e.x, e.y, target.x, target.y, world)) {
-        // Ranged monsters keep moving occasionally at medium-far range instead of turret-locking
-        if (inMelee || Math.random() < 0.85) {
+        if (inMelee || e.isBoss || Math.random() < 0.85) {
           e.aiState = 'ATTACK';
           e.stateTimer = 0;
           e.attackDidFire = false;
@@ -408,21 +466,19 @@ export class EnemyManager {
         }
       }
 
-      // Compute obstacle-avoiding chase direction + tactical weave + soft enemy separation
       let moveAngle = this.steerAroundCorners(e, angleToTarget, world);
-
-      // Ranged enemies weave slightly left/right so firefights feel dynamic
-      if (e.archetype !== 'demon' && dist > 2.6) {
+      if (e.isBoss && dist > 4.5) {
+        // Boss patrols majestically left/right across the throne arena!
+        moveAngle += Math.sin(elapsedSeconds * 1.35 + e.aiSeed) * 0.62;
+      } else if (e.archetype !== 'demon' && dist > 2.6) {
         moveAngle += Math.sin(elapsedSeconds * 2.1 + e.aiSeed) * 0.34;
       }
 
-      // Maintain comfortable firing distance if Trooper is already very close
       const speedMult = e.archetype === 'trooper' && dist < 2.3 ? 0.35 : 1.0;
+      let wishVX = Math.cos(moveAngle) * effSpeed * speedMult;
+      let wishVY = Math.sin(moveAngle) * effSpeed * speedMult;
 
-      let wishVX = Math.cos(moveAngle) * spec.speed * speedMult;
-      let wishVY = Math.sin(moveAngle) * spec.speed * speedMult;
-
-      // Soft separation spring force so enemies never stack on top of each other
+      // Soft separation force
       let sepX = 0;
       let sepY = 0;
       for (let j = 0; j < this.enemies.length; j++) {
@@ -456,11 +512,10 @@ export class EnemyManager {
       e.velY += (wishVY - e.velY) * blend;
 
       this.applyKnockbackAndSlide(e, dt, player, barrels, world);
-      e.walkCycle = (e.walkCycle + dt * spec.speed * 2.4) % 1;
+      e.walkCycle = (e.walkCycle + dt * effSpeed * 2.4) % 1;
     }
   }
 
-  /** Appends all living enemies and persistent floor corpses + telegraph dynamic lights */
   appendRenderEntities(
     outBillboards: BillboardSprite[],
     outLights: DynamicLight[]
@@ -483,12 +538,11 @@ export class EnemyManager {
         case 'ATTACK':
           if (!e.attackDidFire) {
             anim = EnemyAnimOffset.ATK_WINDUP;
-            // Emit warning glow light around monster charging its attack!
             outLights.push({
               x: e.x,
               y: e.y,
-              radius: e.archetype === 'hellknight' ? 4.8 : 3.4,
-              intensity: 7
+              radius: e.isBoss ? 8.5 : e.archetype === 'hellknight' ? 4.8 : 3.4,
+              intensity: e.isBoss ? 14 : 7
             });
           } else {
             anim = EnemyAnimOffset.ATK_FIRE;
@@ -499,9 +553,16 @@ export class EnemyManager {
           anim = EnemyAnimOffset.PAIN;
           break;
         case 'DEAD':
-          if (e.stateTimer < 0.16) anim = EnemyAnimOffset.DEATH_0;
-          else if (e.stateTimer < 0.34) anim = EnemyAnimOffset.DEATH_1;
-          else anim = EnemyAnimOffset.CORPSE;
+          if (e.isBoss) {
+            // Keep boss upright shaking during multi-explosion death sequence before final collapse!
+            if (e.stateTimer < 1.8) anim = EnemyAnimOffset.DEATH_0;
+            else if (e.stateTimer < 3.0) anim = EnemyAnimOffset.DEATH_1;
+            else anim = EnemyAnimOffset.CORPSE;
+          } else {
+            if (e.stateTimer < 0.16) anim = EnemyAnimOffset.DEATH_0;
+            else if (e.stateTimer < 0.34) anim = EnemyAnimOffset.DEATH_1;
+            else anim = EnemyAnimOffset.CORPSE;
+          }
           break;
       }
 
@@ -520,7 +581,7 @@ export class EnemyManager {
     }
   }
 
-  /** Fast DDA line-of-sight check (passes through see-through GRATE_WALL, blocked by walls/closed doors) */
+  /** Fast DDA line-of-sight check respecting all door types (normal, keycard, secret) */
   hasLineOfSight(x0: number, y0: number, x1: number, y1: number, world: World): boolean {
     const dx = x1 - x0;
     const dy = y1 - y0;
@@ -545,7 +606,7 @@ export class EnemyManager {
     const stepY = rayDirY < 0 ? -1 : 1;
     let sideDistY = (rayDirY < 0 ? y0 - mapY : mapY + 1.0 - y0) * deltaDistY;
 
-    for (let step = 0; step < 48; step++) {
+    for (let step = 0; step < 56; step++) {
       if (mapX === targetMapX && mapY === targetMapY) return true;
 
       let side = 0;
@@ -570,10 +631,9 @@ export class EnemyManager {
       const wall = map.wallGrid[idx];
       if (wall === TextureId.NONE || wall === TextureId.GRATE_WALL) continue;
 
-      if (wall === TextureId.ARMORED_DOOR) {
-        const door = world.getDoorAtIndex(idx);
-        if (door && door.openOffset >= 0.55) continue;
-      }
+      const door = world.getDoorAtIndex(idx);
+      if (door && door.openOffset >= 0.55) continue;
+
       return false;
     }
 
@@ -583,12 +643,13 @@ export class EnemyManager {
   private executeAttackStrike(
     e: EnemyEntity,
     spec: (typeof ENEMY_SPECS)[EnemyArchetype],
-    target: { kind: 'player'; x: number; y: number } | { kind: 'enemy'; enemy: EnemyEntity; x: number; y: number },
+    target:
+      | { kind: 'player'; x: number; y: number }
+      | { kind: 'enemy'; enemy: EnemyEntity; x: number; y: number },
     dist: number,
     angleToTarget: number,
     callbacks: EnemyAttackCallbacks
   ): void {
-    // 1. Check close-quarters melee strike first (Imp claw, Demon bite, Spectre bite, Hell Knight slam)
     if (spec.meleeRange > 0 && dist <= spec.meleeRange + 0.32) {
       if (target.kind === 'player') {
         callbacks.onEnemyMeleePlayer(e, spec.meleeDamage, spec.displayName);
@@ -600,7 +661,6 @@ export class EnemyManager {
       return;
     }
 
-    // 2. Ranged attacks by archetype
     switch (e.archetype) {
       case 'trooper': {
         const spread = (Math.random() - 0.5) * 0.11;
@@ -616,7 +676,6 @@ export class EnemyManager {
         break;
       }
       case 'hellknight': {
-        // Devastating 3-bolt emerald hellfire fan burst!
         for (const offset of [-0.13, 0, 0.13]) {
           callbacks.onEnemyProjectile(
             e,
@@ -626,6 +685,10 @@ export class EnemyManager {
             spec.rangedDamage
           );
         }
+        break;
+      }
+      case 'overlord': {
+        callbacks.onBossRangedAttack?.(e, angleToTarget);
         break;
       }
       case 'demon':
@@ -652,19 +715,18 @@ export class EnemyManager {
     return { kind: 'player', x: player.x, y: player.y };
   }
 
-  private wakeNearbySquadmates(leader: EnemyEntity): void {
+  private wakeNearbySquadmates(leader: EnemyEntity, world: World): void {
     for (let i = 0; i < this.enemies.length; i++) {
       const ally = this.enemies[i];
       if (ally.aiState !== 'IDLE') continue;
       const dSq = (ally.x - leader.x) ** 2 + (ally.y - leader.y) ** 2;
-      if (dSq <= 14.0) {
+      if (dSq <= 16.0 && this.hasLineOfSight(leader.x, leader.y, ally.x, ally.y, world)) {
         ally.aiState = 'ALERT';
         ally.stateTimer = 0.12 + Math.random() * 0.12;
       }
     }
   }
 
-  /** Probes whiskers ahead when direct path hits a wall/grate so enemies steer smoothly around corners */
   private steerAroundCorners(e: EnemyEntity, desiredAngle: number, world: World): number {
     const probeDist = e.radius + 0.62;
     const fx = e.x + Math.cos(desiredAngle) * probeDist;
@@ -696,7 +758,6 @@ export class EnemyManager {
     e.x += e.velX * dt;
     e.y += e.velY * dt;
 
-    // Collide against intact barrels
     for (let i = 0; i < barrels.length; i++) {
       const b = barrels[i];
       if (b.status !== 'intact' && b.status !== 'detonating') continue;
@@ -712,7 +773,6 @@ export class EnemyManager {
       }
     }
 
-    // Collide against living player
     if (!player.isDead) {
       const minP = e.radius + player.radius;
       const pdx = e.x - player.x;

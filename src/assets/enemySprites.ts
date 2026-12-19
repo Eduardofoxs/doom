@@ -1,4 +1,5 @@
 import {
+  ENEMY_ARCHETYPE_COUNT,
   ENEMY_FRAMES_PER_ARCHETYPE,
   EnemyAnimOffset,
   LIGHT_LEVELS,
@@ -556,10 +557,104 @@ function makeHellKnightFrame(isLE: boolean, anim: EnemyAnimOffset): TextureFrame
   return c.build();
 }
 
+/** 6. OVERLORD MALAKOR (Colossal Biomechanical Arch-Demon Final Boss) */
+function makeOverlordFrame(isLE: boolean, anim: EnemyAnimOffset): TextureFrame {
+  const c = new EnemyPixelCanvas(isLE);
+
+  if (anim === EnemyAnimOffset.CORPSE) {
+    // Shattered colossal obsidian-cybernetic warlord carcass smoking on floor
+    c.shadedEllipse(32, 58, 29, 5.2, 165, 16, 26, 75, 950);
+    c.shadedEllipse(31, 51, 23, 8.5, 58, 36, 52, 0, 951);
+    c.shadedEllipse(16, 54, 9, 6, 130, 38, 36, 0, 952);
+    c.limb(10, 50, 4, 41, 2.4, 220, 175, 70);
+    c.limb(48, 53, 58, 56, 3.6, 74, 80, 92); // Detached cyber-cannon
+    c.glowBall(31, 52, 4.5, 255, 140, 60, 160, 20, 25); // Dying reactor ember
+    return c.build();
+  }
+
+  if (anim === EnemyAnimOffset.DEATH_1) {
+    c.shadedEllipse(32, 58, 24, 4.5, 180, 18, 28, 85, 953);
+    c.limb(21, 40, 15, 58, 5.8, 58, 42, 52);
+    c.limb(43, 40, 49, 58, 5.8, 66, 72, 84);
+    c.shadedEllipse(32, 34, 18, 14, 72, 36, 48, 0, 954);
+    c.glowBall(32, 34, 11, 255, 250, 200, 255, 45, 30);
+    c.bloodSplatter(32, 34, 24, 34, 'red', 955);
+    return c.build();
+  }
+
+  const sL = anim === EnemyAnimOffset.WALK_0 ? -4 : anim === EnemyAnimOffset.WALK_1 ? 4 : 0;
+  const pain = anim === EnemyAnimOffset.PAIN ? 3 : 0;
+
+  // Massive piston-reinforced cloven legs (left flesh-armor, right cybernetic titanium)
+  c.limb(22 + pain, 37, 19 + sL, 59, 5.5, 92, 34, 42);
+  c.limb(42 + pain, 37, 45 - sL, 59, 5.5, 76, 84, 96);
+  c.shadedEllipse(19 + sL, 60, 6.2, 2.8, 36, 26, 32);
+  c.shadedEllipse(45 - sL, 60, 6.2, 2.8, 52, 58, 68);
+  // Knee spikes
+  c.limb(19 + sL, 48, 15 + sL, 44, 1.6, 235, 190, 85);
+  c.limb(45 - sL, 48, 49 - sL, 44, 1.6, 235, 190, 85);
+
+  // Colossal obsidian-crimson armored torso & shoulder pauldrons
+  c.shadedEllipse(32 + pain, 25, 17.5, 15.5, 64, 32, 46, 0, 960);
+  c.shadedEllipse(16 + pain, 16, 7.5, 5.5, 88, 36, 44, 0, 961);
+  c.shadedEllipse(48 + pain, 16, 7.5, 5.5, 74, 82, 96, 0, 962);
+  // Pauldron spikes
+  c.limb(12 + pain, 13, 6 + pain, 5, 2.0, 235, 185, 75);
+  c.limb(52 + pain, 13, 58 + pain, 5, 2.0, 235, 185, 75);
+
+  // Blazing Dimensional Breach Reactor Core embedded in ribcage!
+  const coreRad =
+    anim === EnemyAnimOffset.ATK_WINDUP
+      ? 7.8
+      : anim === EnemyAnimOffset.ATK_FIRE
+        ? 9.2
+        : 5.8;
+  c.glowBall(32 + pain, 24, coreRad, 255, 245, 190, 245, 28, 55);
+
+  // Sovereign horned skull crown & 3 blazing infernal eyes
+  c.shadedEllipse(32 + pain, 10, 8.2, 7.5, 118, 38, 46, 0, 963);
+  c.limb(25 + pain, 7, 13 + pain, 1, 2.6, 230, 182, 78);
+  c.limb(39 + pain, 7, 51 + pain, 1, 2.6, 230, 182, 78);
+  c.limb(32 + pain, 5, 32 + pain, 0, 1.9, 255, 90, 50, 220);
+
+  c.rect(28 + pain, 9, 3, 2, 255, 220, 60, 255);
+  c.rect(34 + pain, 9, 3, 2, 255, 220, 60, 255);
+  c.rect(31 + pain, 6, 3, 2, 255, 65, 95, 255); // Third crown eye
+  c.rect(28 + pain, 13, 9, 2, 255, 70, 40, 220); // Snarling furnace maw
+
+  // Left Hellfire Claw & Right Heavy Dimensional Cyber-Cannon
+  if (anim === EnemyAnimOffset.ATK_WINDUP) {
+    c.limb(15, 18, 7, 8, 4.5, 128, 40, 48);
+    c.limb(49, 18, 57, 9, 5.0, 82, 90, 104);
+    c.glowBall(7, 7, 6.8, 255, 250, 210, 255, 35, 85);
+    c.glowBall(57, 8, 7.2, 255, 250, 210, 255, 120, 25);
+  } else if (anim === EnemyAnimOffset.ATK_FIRE) {
+    c.limb(15, 19, 22, 25, 4.6, 128, 40, 48);
+    c.limb(49, 19, 43, 25, 5.2, 82, 90, 104);
+    c.glowBall(21, 26, 8.5, 255, 255, 230, 255, 40, 90);
+    c.glowBall(44, 26, 9.5, 255, 255, 230, 255, 130, 25);
+  } else {
+    c.limb(15 + pain, 18, 9 + pain, 34 - sL * 0.5, 4.4, 128, 40, 48);
+    c.glowBall(9 + pain, 36 - sL * 0.5, 4.2, 255, 220, 150, 235, 30, 70);
+    // Heavy right-arm siege cannon barrel
+    c.limb(49 + pain, 18, 55 + pain, 35 + sL * 0.5, 5.0, 78, 86, 100);
+    c.rect(52 + pain, 33 + sL * 0.5, 7, 7, 36, 40, 48);
+    c.glowBall(55 + pain, 37 + sL * 0.5, 3.2, 255, 200, 90, 255, 55, 25);
+
+    if (anim === EnemyAnimOffset.DEATH_0) {
+      c.glowBall(32, 24, 14, 255, 255, 220, 255, 50, 30);
+      c.bloodSplatter(32, 24, 24, 36, 'red', 969);
+    }
+  }
+
+  return c.build();
+}
+
 export function generateEnemyProjectileSprites(isLE: boolean): {
   impFireball: TextureFrame;
   spectreOrb: TextureFrame;
   hellBolt: TextureFrame;
+  bossOrb: TextureFrame;
 } {
   // 1. Imp Fireball
   const fb = new EnemyPixelCanvas(isLE);
@@ -574,25 +669,32 @@ export function generateEnemyProjectileSprites(isLE: boolean): {
   const hb = new EnemyPixelCanvas(isLE);
   hb.glowBall(32, 32, 15, 235, 255, 235, 38, 245, 78);
 
+  // 4. Overlord Malakor Crimson-Gold Dimensional Singularity Orb
+  const bo = new EnemyPixelCanvas(isLE);
+  bo.glowBall(32, 32, 19, 255, 255, 225, 245, 28, 75);
+  bo.glowBall(32, 32, 10, 255, 250, 200, 255, 155, 30);
+
   return {
     impFireball: fb.build(),
     spectreOrb: sp.build(),
-    hellBolt: hb.build()
+    hellBolt: hb.build(),
+    bossOrb: bo.build()
   };
 }
 
 /**
- * Generates all 45 enemy animation sprites (5 archetypes x 9 frames each).
- * Block order: 0 = trooper, 1 = imp, 2 = demon, 3 = spectre, 4 = hellknight
+ * Generates all 54 enemy animation sprites (6 archetypes x 9 frames each).
+ * Block order: 0 = trooper, 1 = imp, 2 = demon, 3 = spectre, 4 = hellknight, 5 = overlord
  */
 export function generateAllEnemySprites(isLE: boolean): TextureFrame[] {
-  const out: TextureFrame[] = new Array(5 * ENEMY_FRAMES_PER_ARCHETYPE);
+  const out: TextureFrame[] = new Array(ENEMY_ARCHETYPE_COUNT * ENEMY_FRAMES_PER_ARCHETYPE);
   const builders = [
     makeTrooperFrame,
     makeImpFrame,
     makeDemonFrame,
     makeSpectreFrame,
-    makeHellKnightFrame
+    makeHellKnightFrame,
+    makeOverlordFrame
   ];
 
   for (let b = 0; b < builders.length; b++) {

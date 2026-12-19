@@ -1,10 +1,12 @@
 import { World } from '../engine/world';
+import { BossController, BossHudInfo } from '../entities/bossController';
 import { ENEMY_SPECS } from '../entities/enemyDefs';
 import { EnemyAttackCallbacks, EnemyManager } from '../entities/enemyManager';
 import {
   BarrelEntity,
   BillboardSprite,
   DamageDirection,
+  DevFlags,
   DynamicLight,
   EnemyEntity,
   InputSnapshot,
@@ -50,8 +52,21 @@ export class CombatManager {
   weaponState: WeaponRuntimeState;
   readonly particles: ParticleSystem25D;
   readonly screenFx: ScreenFxState;
-  private readonly enemies: EnemyManager;
+  readonly bossController = new BossController();
+  bossHudInfo: BossHudInfo = {
+    visible: false,
+    name: 'OVERLORD MALAKOR',
+    phase: 1,
+    phaseLabel: '',
+    hp: 0,
+    maxHp: 1,
+    isDying: false,
+    furyPulse: 0,
+    ambientBias: 0
+  };
+  activeFloorHazard: 'lava' | 'acid' | null = null;
 
+  private readonly enemies: EnemyManager;
   private readonly pickups: PickupEntity[] = [];
   private readonly barrels: BarrelEntity[] = [];
   private readonly projectiles: ProjectileEntity[] = [];
@@ -62,9 +77,25 @@ export class CombatManager {
 
   private nextProjId = 1;
   private nextPickupId = 1;
+  private mapItemsTotal = 0;
+  private mapItemsCollected = 0;
+  private hazardTickTimer = 0;
+  private devFlags: DevFlags = {
+    godMode: false,
+    infiniteAmmo: false,
+    noclip: false
+  };
 
-  constructor(map: LevelMap, enemies: EnemyManager, isLittleEndian: boolean) {
+  private onBossVictoryCallback?: () => void;
+
+  constructor(
+    map: LevelMap,
+    enemies: EnemyManager,
+    isLittleEndian: boolean,
+    onBossVictory?: () => void
+  ) {
     this.enemies = enemies;
+    this.onBossVictoryCallback = onBossVictory;
     this.weaponState = createInitialWeaponRuntime(WeaponId.PISTOL);
     this.particles = new ParticleSystem25D(isLittleEndian);
     this.screenFx = {
@@ -77,12 +108,27 @@ export class CombatManager {
       hitmarkerTimer: 0
     };
 
-    this.reset(map);
+    this.reset(map, WeaponId.PISTOL);
   }
 
-  /** Resets all weapons, pickups, barrels, projectiles & VFX for instant mission retry */
-  reset(map: LevelMap): void {
-    this.weaponState = createInitialWeaponRuntime(WeaponId.PISTOL);
+  /** Resets level entities while optionally keeping the player's currently equipped weapon across sectors */
+  reset(map: LevelMap, equippedWeapon: WeaponId = WeaponId.PISTOL): void {
+    this.weaponState = createInitialWeaponRuntime(equippedWeapon);
+    this.bossController.reset();
+    this.bossHudInfo = {
+      visible: false,
+      name: 'OVERLORD MALAKOR',
+      phase: 1,
+      phaseLabel: '',
+      hp: 0,
+      maxHp: 1,
+      isDying: false,
+      furyPulse: 0,
+      ambientBias: 0
+    };
+    this.activeFloorHazard = null;
+    this.hazardTickTimer = 0;
+
     this.particles.clear();
     this.projectiles.length = 0;
     this.transientLights.length = 0;
@@ -90,6 +136,8 @@ export class CombatManager {
     this.barrels.length = 0;
     this.nextProjId = 1;
     this.nextPickupId = 1;
+    this.mapItemsTotal = 0;
+    this.mapItemsCollected = 0;
 
     this.screenFx.shakeTimer = 0;
     this.screenFx.shakeMagnitude = 0;
@@ -101,7 +149,7 @@ export class CombatManager {
 
     for (let i = 0; i < map.pickups.length; i++) {
       const p = map.pickups[i];
-      this.spawnDroppedPickup(p.x, p.y, p.kind);
+      this.spawnPickupEntity(p.x, p.y, p.kind, true);
     }
 
     for (let i = 0; i < map.barrels.length; i++) {
@@ -119,6 +167,14 @@ export class CombatManager {
     }
   }
 
+  getMapItemsCollected(): number {
+    return this.mapItemsCollected;
+  }
+
+  getMapItemsTotal(): number {
+    return this.mapItemsTotal;
+  }
+
   getBillboards(): readonly BillboardSprite[] {
     return this.frameBillboards;
   }
@@ -131,7 +187,93 @@ export class CombatManager {
     return this.barrels;
   }
 
-  /** Prevents player from walking through intact toxic barrels or living enemies */
+  /** Connects shared Developer Mode flags (default all false -> 100% standard gameplay) */
+  setDevFlags(flags: DevFlags): void {
+    this.devFlags = flags;
+  }
+
+  getDevFlags(): DevFlags {
+    return this.devFlags;
+  }
+
+  /** Instantly eliminates all living standard enemies in the current sector (leaves Overlord Malakor intact) */
+  killAllNonBossEnemies(): { killed: number; bossAlive: boolean } {
+    let killed = 0;
+    let bossAlive = false;
+
+    const cb = {
+      onSpawnBloodBurst: (
+        x: number,
+        y: number,
+        z: number,
+        color: 'red' | 'violet' | 'green',
+        count: number
+      ) => {
+        this.particles.spawnBloodSplatter(x, y, z, color, count);
+      },
+      onDropPickup: (x: number, y: number, kind: PickupKind) => {
+        this.spawnPickupEntity(x, y, kind, false);
+      }
+    };
+
+    const list = this.enemies.enemies;
+    for (let i = 0; i < list.length; i++) {
+      const e = list[i];
+      if (e.aiState === 'DEAD') continue;
+      if (e.isBoss) {
+        bossAlive = true;
+        continue;
+      }
+      this.enemies.damageEnemy(e, e.hp + 9999, 0, 0, 0, 'player', cb);
+      killed++;
+    }
+
+    if (killed > 0) {
+      this.screenFx.hitmarkerTimer = 0.22;
+    }
+
+    return { killed, bossAlive };
+  }
+
+  /** Deals a percentage chunk of max HP directly to Overlord Malakor to test multi-phase transitions */
+  damageBossByFraction(fraction: number): {
+    status: 'no_boss' | 'already_dead' | 'damaged';
+    hp?: number;
+    maxHp?: number;
+    killed?: boolean;
+  } {
+    const boss = this.enemies.getBoss();
+    if (!boss) return { status: 'no_boss' };
+    if (boss.aiState === 'DEAD') return { status: 'already_dead' };
+
+    const dmg = Math.max(1, Math.ceil(boss.maxHp * fraction));
+    const cb = {
+      onSpawnBloodBurst: (
+        x: number,
+        y: number,
+        z: number,
+        color: 'red' | 'violet' | 'green',
+        count: number
+      ) => {
+        this.particles.spawnBloodSplatter(x, y, z, color, count);
+      },
+      onDropPickup: (x: number, y: number, kind: PickupKind) => {
+        this.spawnPickupEntity(x, y, kind, false);
+      }
+    };
+
+    this.enemies.damageEnemy(boss, dmg, 0, 0, 0, 'player', cb);
+    this.screenFx.hitmarkerTimer = 0.22;
+    this.addShake(0.28, 0.16);
+
+    return {
+      status: 'damaged',
+      hp: Math.max(0, Math.ceil(boss.hp)),
+      maxHp: boss.maxHp,
+      killed: boss.hp <= 0
+    };
+  }
+
   resolveEntityCollisions(player: PlayerState): void {
     if (player.isDead) return;
 
@@ -164,7 +306,6 @@ export class CombatManager {
     this.enemies.resolvePlayerEnemyCollisions(player);
   }
 
-  /** Main combat & AI tick */
   update(
     dt: number,
     elapsedSeconds: number,
@@ -175,26 +316,30 @@ export class CombatManager {
     let toastMessage: string | null = null;
 
     if (!player.isDead) {
-      // 1. Collect floating pickups
+      // 1. Collect floating pickups (weapons, medkits, armor, ammo, keycards)
       const pickupMsg = this.updatePickups(player);
       if (pickupMsg) toastMessage = pickupMsg;
 
-      // 2. Weapon selection & lower/raise animation
+      // 2. Periodic environmental floor hazard check (Lava & Radioactive Acid)
+      const hazardMsg = this.updateEnvironmentalHazards(dt, player, world);
+      if (hazardMsg && !toastMessage) toastMessage = hazardMsg;
+
+      // 3. Weapon selection & lower/raise animation
       const switchMsg = this.updateWeaponSelection(dt, input, player);
       if (switchMsg && !toastMessage) toastMessage = switchMsg;
 
-      // 3. Weapon firing, cooldowns, recoil, pump, chaingun heat & BFG charge
+      // 4. Weapon firing
       const fireMsg = this.updateWeaponFiring(dt, input, player, world);
       if (fireMsg && !toastMessage) toastMessage = fireMsg;
     } else {
-      // Lower weapon smoothly out of view when player collapses at 0 HP
+      this.activeFloorHazard = null;
       this.weaponState.switchOffset = Math.min(1, this.weaponState.switchOffset + dt * 4.5);
       this.weaponState.muzzleTimer = 0;
       this.weaponState.sawCutting = false;
       this.weaponState.bfgCharging = false;
     }
 
-    // 4. Advance Enemy AI State Machines (IDLE, ALERT, CHASE, ATTACK, PAIN, DEAD)
+    // 5. Advance Enemy AI & Multi-Phase Overlord Malakor Boss Controller
     const enemyCallbacks: EnemyAttackCallbacks = {
       onEnemyHitscan: (attacker, angle, damage, attackerName) => {
         this.fireEnemyHitscan(attacker, angle, damage, attackerName, player, world);
@@ -205,33 +350,111 @@ export class CombatManager {
       onEnemyMeleePlayer: (attacker, damage, attackerName) => {
         this.applyPlayerDamage(player, damage, attacker.x, attacker.y, 2.8, attackerName);
       },
+      onBossRangedAttack: (boss, angleToTarget) => {
+        this.bossController.executeBossVolley(boss, angleToTarget, {
+          onFireProjectile: (b, kind, ang, spd, dmg) => {
+            this.spawnEnemyProjectile(b, kind, ang, spd, dmg);
+          }
+        });
+      },
       onSpawnBloodBurst: (x, y, z, color, count) => {
         this.particles.spawnBloodSplatter(x, y, z, color, count);
       },
       onDropPickup: (x, y, kind) => {
-        this.spawnDroppedPickup(x, y, kind);
+        this.spawnPickupEntity(x, y, kind, false);
       }
     };
+
     this.enemies.update(dt, elapsedSeconds, player, this.barrels, world, enemyCallbacks);
 
-    // 5. Advance flying 2.5D projectiles (Player Plasma/BFG + Enemy Fireballs/Orbs/Bolts)
+    this.bossHudInfo = this.bossController.update(
+      dt,
+      elapsedSeconds,
+      this.enemies,
+      player.x,
+      player.y,
+      {
+        onFireProjectile: (b, kind, ang, spd, dmg) => {
+          this.spawnEnemyProjectile(b, kind, ang, spd, dmg);
+        },
+        onBossExplosionFx: (bx, by, isFinal) => {
+          this.particles.spawnBarrelExplosion(bx, by);
+          if (isFinal) {
+            this.particles.spawnBfgNova(bx, by, 0.5);
+            this.screenFx.bfgFlash = 0.95;
+            this.addShake(1.4, 0.6);
+            this.spawnTransientLight(bx, by, 16, 22, 0.7);
+          } else {
+            this.addShake(0.65, 0.24);
+            this.spawnTransientLight(bx, by, 9.5, 16, 0.28);
+          }
+        },
+        onToast: (msg) => {
+          toastMessage = msg;
+        },
+        onBossDefeatedVictory: () => {
+          this.onBossVictoryCallback?.();
+        }
+      }
+    );
+
+    // 6. Advance flying 2.5D projectiles
     this.updateProjectiles(dt, player, world, enemyCallbacks);
 
-    // 6. Advance barrels & chain-reaction explosions (damaging enemies, barrels & player)
+    // 7. Advance barrels & chain-reaction explosions
     this.updateBarrels(dt, player, world, enemyCallbacks);
 
-    // 7. Advance 2.5D particles & transient dynamic lights
+    // 8. Advance 2.5D particles & transient dynamic lights
     this.particles.update(dt);
     this.updateScreenFxAndLights(dt, elapsedSeconds, player);
 
-    // 8. Assemble visible billboards & active dynamic lights for Raycaster
+    // 9. Assemble visible billboards & active dynamic lights
     this.rebuildRenderQueues(elapsedSeconds);
 
     return toastMessage;
   }
 
-  private spawnDroppedPickup(x: number, y: number, kind: PickupKind): void {
+  private updateEnvironmentalHazards(
+    dt: number,
+    player: PlayerState,
+    world: World
+  ): string | null {
+    if (this.devFlags.godMode) {
+      this.activeFloorHazard = null;
+      this.hazardTickTimer = 0;
+      return null;
+    }
+
+    const hazard = world.sampleFloorHazard(player.x, player.y);
+    this.activeFloorHazard = hazard;
+    if (!hazard) {
+      this.hazardTickTimer = Math.max(0, this.hazardTickTimer - dt * 2);
+      return null;
+    }
+
+    this.hazardTickTimer += dt;
+    const interval = hazard === 'lava' ? 0.5 : 0.58;
+    if (this.hazardTickTimer >= interval) {
+      this.hazardTickTimer = 0;
+      const dmg = hazard === 'lava' ? 10 : 6;
+      const label =
+        hazard === 'lava' ? 'MAGMA INCANDESCENTE' : 'LODO ÁCIDO RADIACTIVO';
+      this.applyPlayerDamage(player, dmg, player.x, player.y, 0, label);
+      return `⚠ PELIGRO AMBIENTAL: ${label} ⚠`;
+    }
+    return null;
+  }
+
+  private spawnPickupEntity(
+    x: number,
+    y: number,
+    kind: PickupKind,
+    fromMap: boolean
+  ): void {
     const id = this.nextPickupId++;
+    if (fromMap) {
+      this.mapItemsTotal++;
+    }
     this.pickups.push({
       id,
       x,
@@ -239,7 +462,8 @@ export class CombatManager {
       kind,
       spriteId: this.pickupKindToSprite(kind),
       collected: false,
-      bobSeed: id * 1.37
+      bobSeed: id * 1.37,
+      fromMap
     });
   }
 
@@ -374,7 +598,7 @@ export class CombatManager {
 
     if (!wantFire || ws.cooldownTimer > 0) return null;
 
-    if (!hasEnoughAmmo(spec, player.ammo)) {
+    if (!this.devFlags.infiniteAmmo && !hasEnoughAmmo(spec, player.ammo)) {
       if (input.fireJustPressed) {
         return this.autoSwitchOnEmptyAmmo(player);
       }
@@ -382,7 +606,9 @@ export class CombatManager {
     }
 
     if (spec.id === WeaponId.BFG) {
-      consumeAmmo(spec, player.ammo);
+      if (!this.devFlags.infiniteAmmo) {
+        consumeAmmo(spec, player.ammo);
+      }
       ws.bfgCharging = true;
       ws.bfgChargeTimer = BFG_CHARGE_DURATION;
       ws.cooldownTimer = spec.fireInterval;
@@ -390,13 +616,14 @@ export class CombatManager {
       return null;
     }
 
-    consumeAmmo(spec, player.ammo);
+    if (!this.devFlags.infiniteAmmo) {
+      consumeAmmo(spec, player.ammo);
+    }
     ws.cooldownTimer = spec.fireInterval;
     ws.muzzleTimer = spec.id === WeaponId.CHAINSAW ? 0.05 : 0.075;
     ws.recoil = Math.min(1.25, spec.recoilKick);
     player.muzzleFlash = 1.0;
 
-    // Alert nearby IDLE enemies by gunfire sound!
     this.enemies.alertBySound(
       player.x,
       player.y,
@@ -530,12 +757,12 @@ export class CombatManager {
       kind,
       owner: attacker.id,
       ownerArchetype: attacker.archetype,
-      x: attacker.x + cosA * (attacker.radius + 0.15),
-      y: attacker.y + sinA * (attacker.radius + 0.15),
-      z: 0.44 + attacker.zOffset,
+      x: attacker.x + cosA * (attacker.radius + 0.16),
+      y: attacker.y + sinA * (attacker.radius + 0.16),
+      z: (attacker.isBoss ? 0.56 : 0.44) + attacker.zOffset,
       vx: cosA * speed,
       vy: sinA * speed,
-      radius: 0.16,
+      radius: kind === 'boss_orb' ? 0.22 : 0.16,
       directDamage: damage,
       splashRadius: 0,
       splashDamage: 0,
@@ -544,9 +771,6 @@ export class CombatManager {
     });
   }
 
-  /**
-   * Player hitscan ray testing solid walls/doors, intact Barrels, AND living Enemies.
-   */
   private firePlayerHitscanRay(
     startX: number,
     startY: number,
@@ -602,7 +826,7 @@ export class CombatManager {
         if (hitDist < bestDist) {
           bestDist = hitDist;
           bestEnemy = e;
-          bestBarrel = null; // Enemy is closer than barrel!
+          bestBarrel = null;
         }
       }
     }
@@ -616,7 +840,7 @@ export class CombatManager {
       this.enemies.damageEnemy(bestEnemy, damage, dirX, dirY, knockForce, 'player', {
         onSpawnBloodBurst: (x, y, z, col, cnt) =>
           this.particles.spawnBloodSplatter(x, y, z, col, cnt),
-        onDropPickup: (x, y, kind) => this.spawnDroppedPickup(x, y, kind)
+        onDropPickup: (x, y, kind) => this.spawnPickupEntity(x, y, kind, false)
       });
       this.screenFx.hitmarkerTimer = 0.14;
       return true;
@@ -645,9 +869,6 @@ export class CombatManager {
     return false;
   }
 
-  /**
-   * Enemy Trooper hitscan shot: can hit walls, barrels, OTHER enemies (triggering Infighting!), or the Player!
-   */
   private fireEnemyHitscan(
     attacker: EnemyEntity,
     angle: number,
@@ -670,11 +891,10 @@ export class CombatManager {
 
     const wallHit = this.traceWallRay(attacker.x, attacker.y, dirX, dirY, maxRange, world);
     let bestDist = wallHit.hit ? wallHit.dist : maxRange;
-    let hitType: 'wall' | 'player' | 'enemy' | 'barrel' = wallHit.hit ? 'wall' : 'wall';
+    let hitType: 'wall' | 'player' | 'enemy' | 'barrel' = 'wall';
     let hitEnemy: EnemyEntity | null = null;
     let hitBarrel: BarrelEntity | null = null;
 
-    // Check player hit
     if (!player.isDead) {
       const toPX = player.x - attacker.x;
       const toPY = player.y - attacker.y;
@@ -689,7 +909,6 @@ export class CombatManager {
       }
     }
 
-    // Check other enemies along ray (stray Trooper bullets spark Infighting!)
     const list = this.enemies.enemies;
     for (let i = 0; i < list.length; i++) {
       const other = list[i];
@@ -708,7 +927,6 @@ export class CombatManager {
       }
     }
 
-    // Check barrels along ray
     for (let i = 0; i < this.barrels.length; i++) {
       const b = this.barrels[i];
       if (b.status !== 'intact') continue;
@@ -739,7 +957,7 @@ export class CombatManager {
       this.enemies.damageEnemy(hitEnemy, damage, dirX, dirY, 1.8, attacker, {
         onSpawnBloodBurst: (x, y, z, col, cnt) =>
           this.particles.spawnBloodSplatter(x, y, z, col, cnt),
-        onDropPickup: (x, y, kind) => this.spawnDroppedPickup(x, y, kind)
+        onDropPickup: (x, y, kind) => this.spawnPickupEntity(x, y, kind, false)
       });
     } else if (hitType === 'barrel' && hitBarrel) {
       this.particles.spawnBarrelHit(hitBarrel.x, hitBarrel.y, 0.42);
@@ -809,10 +1027,23 @@ export class CombatManager {
       const wallId = map.wallGrid[idx];
       if (wallId === TextureId.NONE || wallId === TextureId.GRATE_WALL) continue;
 
-      if (wallId === TextureId.ARMORED_DOOR) {
-        const door = world.getDoorAtIndex(idx);
-        const openOffset = door ? door.openOffset : 0;
+      const door = world.getDoorAtIndex(idx);
+      if (door !== undefined) {
+        const openOffset = door.openOffset;
         if (openOffset >= 0.98) continue;
+
+        if (door.kind === 'secret') {
+          const hitCoord = side === 0 ? posY + rayDirY * dist : posX + rayDirX * dist;
+          if (hitCoord - Math.floor(hitCoord) < openOffset) continue;
+          return {
+            hit: true,
+            dist,
+            x: posX + rayDirX * dist,
+            y: posY + rayDirY * dist,
+            normX: side === 0 ? -stepX : 0,
+            normY: side === 1 ? -stepY : 0
+          };
+        }
 
         const doorDist =
           side === 0 ? sideDistX - deltaDistX * 0.5 : sideDistY - deltaDistY * 0.5;
@@ -874,7 +1105,6 @@ export class CombatManager {
         p.x += p.vx * subDt;
         p.y += p.vy * subDt;
 
-        // 1. Enemy projectile vs Player
         if (p.owner !== 'player' && !player.isDead) {
           const dx = p.x - player.x;
           const dy = p.y - player.y;
@@ -897,11 +1127,10 @@ export class CombatManager {
           }
         }
 
-        // 2. Projectile vs Living Enemies (Player Plasma/BFG OR Rival Enemy Infighting!)
         for (let eIdx = 0; eIdx < enemyList.length; eIdx++) {
           const e = enemyList[eIdx];
           if (e.aiState === 'DEAD') continue;
-          if (p.owner === e.id) continue; // Don't hit self on launch
+          if (p.owner === e.id) continue;
 
           const dx = p.x - e.x;
           const dy = p.y - e.y;
@@ -931,7 +1160,6 @@ export class CombatManager {
         }
         if (impacted) break;
 
-        // 3. Projectile vs Intact Barrels
         for (let bIdx = 0; bIdx < this.barrels.length; bIdx++) {
           const b = this.barrels[bIdx];
           if (b.status !== 'intact' && b.status !== 'detonating') continue;
@@ -949,7 +1177,6 @@ export class CombatManager {
         }
         if (impacted) break;
 
-        // 4. Projectile vs Solid Walls / Closed Doors
         if (this.isSolidForProjectile(p.x, p.y, world)) {
           impacted = true;
           break;
@@ -962,7 +1189,6 @@ export class CombatManager {
           this.particles.spawnPlasmaImpact(p.x, p.y, p.z);
           this.spawnTransientLight(p.x, p.y, 4.2, 10, 0.14);
         } else if (p.kind === 'bfg') {
-          // Catastrophic BFG-X detonation: obliterates enemies & barrels in wide AoE!
           this.particles.spawnBfgNova(p.x, p.y, p.z);
           this.spawnTransientLight(p.x, p.y, 13.5, 20, 0.45);
           this.screenFx.bfgFlash = 0.85;
@@ -971,7 +1197,6 @@ export class CombatManager {
           const shake = Math.max(0.45, 1.35 * (1 - Math.min(1, distToPlayer / 18)));
           this.addShake(shake, 0.42);
 
-          // Damage all Enemies within BFG-X blast radius
           for (let eIdx = 0; eIdx < enemyList.length; eIdx++) {
             const e = enemyList[eIdx];
             if (e.aiState === 'DEAD') continue;
@@ -986,7 +1211,6 @@ export class CombatManager {
             }
           }
 
-          // Detonate all Barrels within BFG-X blast radius
           for (let bIdx = 0; bIdx < this.barrels.length; bIdx++) {
             const b = this.barrels[bIdx];
             if (b.status !== 'intact') continue;
@@ -998,16 +1222,19 @@ export class CombatManager {
             }
           }
         } else {
-          // Enemy fireball / astral orb / hell bolt impact
-          this.particles.spawnEnemyProjImpact(p.x, p.y, p.z, p.kind);
-          this.spawnTransientLight(p.x, p.y, 3.8, 9, 0.14);
+          this.particles.spawnEnemyProjImpact(
+            p.x,
+            p.y,
+            p.z,
+            p.kind === 'boss_orb' ? 'imp_fireball' : p.kind
+          );
+          this.spawnTransientLight(p.x, p.y, p.kind === 'boss_orb' ? 5.6 : 3.8, 11, 0.16);
         }
 
         this.projectiles.splice(i, 1);
         continue;
       }
 
-      // Emit 2.5D projectile trails
       p.trailTimer -= dt;
       if (p.trailTimer <= 0) {
         if (p.kind === 'plasma') {
@@ -1017,8 +1244,13 @@ export class CombatManager {
           p.trailTimer = 0.022;
           this.particles.spawnBfgTrail(p.x, p.y, p.z);
         } else {
-          p.trailTimer = 0.024;
-          this.particles.spawnEnemyProjTrail(p.x, p.y, p.z, p.kind);
+          p.trailTimer = 0.022;
+          this.particles.spawnEnemyProjTrail(
+            p.x,
+            p.y,
+            p.z,
+            p.kind === 'boss_orb' ? 'imp_fireball' : p.kind
+          );
         }
       }
     }
@@ -1032,9 +1264,9 @@ export class CombatManager {
     const idx = (gy << map.widthShift) + gx;
     const wall = map.wallGrid[idx];
     if (wall === TextureId.NONE || wall === TextureId.GRATE_WALL) return false;
-    if (wall === TextureId.ARMORED_DOOR) {
-      const door = world.getDoorAtIndex(idx);
-      return !door || door.openOffset < 0.72;
+    const door = world.getDoorAtIndex(idx);
+    if (door) {
+      return door.openOffset < 0.72;
     }
     return true;
   }
@@ -1084,7 +1316,6 @@ export class CombatManager {
             this.addShake(0.32 + prox * 0.95, 0.32);
           }
 
-          // 1. Splash damage to Player
           if (!player.isDead && playerDist < BARREL_SPLASH_RADIUS) {
             const falloff = 1 - playerDist / BARREL_SPLASH_RADIUS;
             const rawDmg = Math.round(BARREL_MAX_PLAYER_DAMAGE * falloff);
@@ -1100,7 +1331,6 @@ export class CombatManager {
             }
           }
 
-          // 2. Splash damage & heavy knockback to all nearby Enemies!
           for (let eIdx = 0; eIdx < enemyList.length; eIdx++) {
             const e = enemyList[eIdx];
             if (e.aiState === 'DEAD') continue;
@@ -1115,7 +1345,6 @@ export class CombatManager {
             }
           }
 
-          // 3. Chain-reaction splash to neighboring Barrels!
           for (let j = 0; j < this.barrels.length; j++) {
             if (i === j) continue;
             const other = this.barrels[j];
@@ -1137,12 +1366,6 @@ export class CombatManager {
     }
   }
 
-  /**
-   * Real Player Health & Armor Damage System:
-   * - Armor absorbs 55% (standard) to 64% (Mega-Armor >100) of incoming damage
-   * - Computes directional red hit flash ('front' | 'left' | 'right' | 'back') & screen shake
-   * - Triggers dramatic 0 HP death collapse when health reaches 0
-   */
   applyPlayerDamage(
     player: PlayerState,
     amount: number,
@@ -1151,7 +1374,7 @@ export class CombatManager {
     knockback: number,
     killerName: string
   ): void {
-    if (player.isDead || amount <= 0) return;
+    if (this.devFlags.godMode || player.isDead || amount <= 0) return;
 
     let healthDmg = amount;
     if (player.armor > 0) {
@@ -1163,27 +1386,28 @@ export class CombatManager {
 
     player.health = Math.max(0, player.health - healthDmg);
 
-    // Compute directional hit indicator relative to player facing yaw
-    const toSrcAngle = Math.atan2(srcY - player.y, srcX - player.x);
-    let rel = toSrcAngle - player.angle;
-    while (rel > Math.PI) rel -= Math.PI * 2;
-    while (rel < -Math.PI) rel += Math.PI * 2;
-
-    let dir: DamageDirection = 'front';
-    if (Math.abs(rel) <= 0.78) dir = 'front';
-    else if (rel > 0.78 && rel < 2.35) dir = 'right';
-    else if (rel < -0.78 && rel > -2.35) dir = 'left';
-    else dir = 'back';
-
-    this.screenFx.damageDir = dir;
-    this.screenFx.damageFlash = Math.min(1, this.screenFx.damageFlash + 0.42 + amount * 0.015);
-    this.addShake(Math.min(0.95, 0.25 + amount * 0.018), 0.22);
-
-    // Knockback impulse away from attacker
     const dx = player.x - srcX;
     const dy = player.y - srcY;
     const d = Math.hypot(dx, dy);
-    if (d > 0.01) {
+
+    let dir: DamageDirection = 'front';
+    if (d > 0.05) {
+      const toSrcAngle = Math.atan2(srcY - player.y, srcX - player.x);
+      let rel = toSrcAngle - player.angle;
+      while (rel > Math.PI) rel -= Math.PI * 2;
+      while (rel < -Math.PI) rel += Math.PI * 2;
+
+      if (Math.abs(rel) <= 0.78) dir = 'front';
+      else if (rel > 0.78 && rel < 2.35) dir = 'right';
+      else if (rel < -0.78 && rel > -2.35) dir = 'left';
+      else dir = 'back';
+    }
+
+    this.screenFx.damageDir = dir;
+    this.screenFx.damageFlash = Math.min(1, this.screenFx.damageFlash + 0.42 + amount * 0.015);
+    this.addShake(Math.min(0.95, 0.2 + amount * 0.018), 0.22);
+
+    if (d > 0.01 && knockback > 0) {
       player.velX += (dx / d) * knockback;
       player.velY += (dy / d) * knockback;
     }
@@ -1192,8 +1416,8 @@ export class CombatManager {
       player.health = 0;
       player.isDead = true;
       player.deathTimer = 0;
-      player.killerX = srcX;
-      player.killerY = srcY;
+      player.killerX = d > 0.05 ? srcX : null;
+      player.killerY = d > 0.05 ? srcY : null;
       player.killedByText = killerName;
       this.screenFx.damageFlash = 1.0;
       this.addShake(0.85, 0.35);
@@ -1214,6 +1438,9 @@ export class CombatManager {
       const result = this.tryApplyPickup(p.kind, player);
       if (result) {
         p.collected = true;
+        if (p.fromMap) {
+          this.mapItemsCollected++;
+        }
         this.screenFx.pickupFlash = Math.min(0.85, this.screenFx.pickupFlash + 0.5);
         return result;
       }
@@ -1225,6 +1452,21 @@ export class CombatManager {
     const ammo = player.ammo;
 
     switch (kind) {
+      case 'key_blue':
+        if (player.keys.blue) return null;
+        player.keys.blue = true;
+        return '🔑 ¡TARJETA DE ACCESO AZUL ADQUIRIDA!';
+
+      case 'key_yellow':
+        if (player.keys.yellow) return null;
+        player.keys.yellow = true;
+        return '🔑 ¡TARJETA DE ACCESO AMARILLA ADQUIRIDA!';
+
+      case 'key_red':
+        if (player.keys.red) return null;
+        player.keys.red = true;
+        return '🔑 ¡TARJETA DE ACCESO ROJA ADQUIRIDA!';
+
       case 'medkit_small':
         if (player.health >= player.maxHealth) return null;
         player.health = Math.min(player.maxHealth, player.health + 25);
@@ -1247,8 +1489,8 @@ export class CombatManager {
 
       case 'ammo_bullets':
         if (ammo.bullets >= ammo.maxBullets) return null;
-        ammo.bullets = Math.min(ammo.maxBullets, ammo.bullets + 15);
-        return 'MUNICIÓN RECOGIDA (+15 BALAS)';
+        ammo.bullets = Math.min(ammo.maxBullets, ammo.bullets + 18);
+        return 'MUNICIÓN RECOGIDA (+18 BALAS)';
 
       case 'ammo_shells':
         if (ammo.shells >= ammo.maxShells) return null;
@@ -1382,24 +1624,22 @@ export class CombatManager {
     this.frameBillboards.length = 0;
     this.frameLights.length = 0;
 
-    // 1. Floating & glowing pickups
     for (let i = 0; i < this.pickups.length; i++) {
       const p = this.pickups[i];
       if (p.collected) continue;
-      const isWeapon = p.kind.startsWith('weapon_');
+      const isSpecial = p.kind.startsWith('weapon_') || p.kind.startsWith('key_');
       const bob = Math.sin(elapsedSeconds * 3.4 + p.bobSeed) * 0.045 + 0.055;
       this.frameBillboards.push({
         x: p.x,
         y: p.y,
         zOffset: bob,
-        scale: isWeapon ? 0.72 : 0.58,
+        scale: p.kind.startsWith('weapon_') ? 0.72 : 0.58,
         spriteId: p.spriteId,
-        fullBright: isWeapon,
+        fullBright: isSpecial,
         tintMode: 'none'
       });
     }
 
-    // 2. Intact, detonating & exploding toxic barrels
     const idleBarrelSprite =
       ((elapsedSeconds * 3.2) | 0) % 2 === 0
         ? SpriteId.BARREL_IDLE_0
@@ -1434,10 +1674,8 @@ export class CombatManager {
       }
     }
 
-    // 3. All 5 Enemy Archetypes (living monsters + persistent floor corpses!)
     this.enemies.appendRenderEntities(this.frameBillboards, this.frameLights);
 
-    // 4. Flying 2.5D Projectiles (Player Plasma/BFG + Enemy Fireballs/Astral Orbs/Hell Bolts)
     for (let i = 0; i < this.projectiles.length; i++) {
       const pr = this.projectiles[i];
       if (!pr.alive) continue;
@@ -1472,6 +1710,12 @@ export class CombatManager {
           lightRad = 5.2;
           lightInt = 10;
           break;
+        case 'boss_orb':
+          spriteId = SpriteId.PROJ_BOSS_ORB;
+          scale = 0.66;
+          lightRad = 6.8;
+          lightInt = 13;
+          break;
         case 'plasma':
           break;
       }
@@ -1494,7 +1738,6 @@ export class CombatManager {
       });
     }
 
-    // 5. Transient muzzle flash & barrel explosion dynamic lights
     for (let i = 0; i < this.transientLights.length; i++) {
       const l = this.transientLights[i];
       const fade = Math.max(0, l.life / l.maxLife);
@@ -1509,6 +1752,12 @@ export class CombatManager {
 
   private pickupKindToSprite(kind: PickupKind): SpriteId {
     switch (kind) {
+      case 'key_blue':
+        return SpriteId.KEY_BLUE;
+      case 'key_yellow':
+        return SpriteId.KEY_YELLOW;
+      case 'key_red':
+        return SpriteId.KEY_RED;
       case 'medkit_small':
         return SpriteId.MEDKIT_SMALL;
       case 'medkit_large':

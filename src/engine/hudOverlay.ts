@@ -3,17 +3,35 @@ import { ALL_WEAPON_IDS, getAmmoCountForWeapon, WEAPON_SPECS } from '../combat/w
 import { EnemyManager } from '../entities/enemyManager';
 import { InputManager } from '../input/inputManager';
 import {
+  CampaignVictorySummary,
+  formatTimeMMSS,
+  SectorStatsSummary
+} from '../levels/campaignManager';
+import {
   DamageDirection,
+  DevFlags,
   DeviceInputMode,
+  InteractionFocus,
+  KeyColor,
   PlayerState,
   RenderTelemetry,
   ResolutionMode,
+  TerminalLog,
   WeaponId
 } from '../types';
+import { AutomapOverlay } from './automapRenderer';
 import { GameLoop } from './gameLoop';
 
+const KEY_LABEL_ES: Record<KeyColor, string> = {
+  blue: 'Azul',
+  yellow: 'Amarilla',
+  red: 'Roja'
+};
+
 export class HudOverlay {
+  private readonly topLeftEl: HTMLDivElement;
   private readonly zoneEl: HTMLDivElement;
+  private readonly devBadgeEl: HTMLDivElement;
   private readonly statsEl: HTMLDivElement;
   private readonly weaponBadgeEl: HTMLDivElement;
   private readonly promptEl: HTMLDivElement;
@@ -23,23 +41,49 @@ export class HudOverlay {
   private readonly hitmarkerEl: HTMLDivElement;
   private readonly fxOverlayEl: HTMLDivElement;
 
+  // Contextual Interaction Prompt & Hazard Warning
+  private readonly focusPromptEl: HTMLDivElement;
+  private readonly hazardBadgeEl: HTMLDivElement;
+
+  // Non-blocking Lore Terminal Readout Card
+  private readonly terminalCardEl: HTMLDivElement;
+  private readonly terminalTitleEl: HTMLDivElement;
+  private readonly terminalBodyEl: HTMLDivElement;
+  private terminalTimeout = 0;
+
+  // Dedicated Final Boss Top Bar (OVERLORD MALAKOR)
+  private readonly bossBarWrapEl: HTMLDivElement;
+  private readonly bossPhaseEl: HTMLDivElement;
+  private readonly bossFillEl: HTMLDivElement;
+  private readonly bossHpTxtEl: HTMLDivElement;
+
   // Dramatic 0 HP Death Overlay
   private readonly deathOverlayEl: HTMLDivElement;
   private readonly deathSubEl: HTMLDivElement;
 
+  // Intermission & Campaign Victory Modal Overlays
+  private readonly intermissionEl: HTMLDivElement;
+  private readonly victoryEl: HTMLDivElement;
+
   // DOOM Status Bar elements
   private readonly healthValEl: HTMLElement;
   private readonly armorValEl: HTMLElement;
+  private readonly keyBlueEl: HTMLElement;
+  private readonly keyYellowEl: HTMLElement;
+  private readonly keyRedEl: HTMLElement;
   private readonly activeAmmoValEl: HTMLElement;
   private readonly ammoPoolEl: HTMLElement;
   private readonly slotButtons: Map<WeaponId, HTMLButtonElement> = new Map();
 
   private toastTimeout = 0;
   private settingsOpen = false;
+  private devPanelOpen = false;
+  private modalOpen = false;
 
   // Dirty-checking cache
   private lastHealth = -1;
   private lastArmor = -1;
+  private lastKeysMask = -1;
   private lastActiveAmmoStr = '';
   private lastPoolStr = '';
   private lastActiveWeapon: WeaponId | -1 = -1;
@@ -47,6 +91,9 @@ export class HudOverlay {
   private lastFxCss = '';
   private lastHitmarkerVisible = false;
   private lastDeathVisible = false;
+  private lastFocusHtml = '';
+  private lastHazardStr = '';
+  private lastBossVisible = false;
 
   constructor(
     container: HTMLElement,
@@ -54,14 +101,14 @@ export class HudOverlay {
     private readonly gameLoop: GameLoop,
     private readonly playerState: PlayerState,
     private readonly combat: CombatManager,
-    private readonly enemies: EnemyManager
+    private readonly enemies: EnemyManager,
+    private readonly automap: AutomapOverlay
   ) {
     this.injectStyles();
 
     const hud = document.createElement('div');
     hud.className = 'pb-hud';
 
-    // Fullscreen non-blocking VFX flash layer (directional red damage / gold pickup / emerald BFG)
     this.fxOverlayEl = document.createElement('div');
     this.fxOverlayEl.className = 'pb-fx-layer';
 
@@ -71,81 +118,123 @@ export class HudOverlay {
 
     const leftInfo = document.createElement('div');
     leftInfo.className = 'pb-top-left';
+    this.topLeftEl = leftInfo;
+
+    const zoneRow = document.createElement('div');
+    zoneRow.className = 'pb-zone-row';
 
     this.zoneEl = document.createElement('div');
     this.zoneEl.className = 'pb-zone';
-    this.zoneEl.textContent = 'PHOBOS BREACH // CENTRO DE MANDO UAC';
+    this.zoneEl.textContent = 'PHOBOS BREACH // SECTOR 01';
+
+    this.devBadgeEl = document.createElement('div');
+    this.devBadgeEl.className = 'pb-dev-badges pb-hidden-el';
+
+    zoneRow.append(this.zoneEl, this.devBadgeEl);
 
     this.statsEl = document.createElement('div');
     this.statsEl.className = 'pb-stats';
     this.statsEl.textContent = '60 FPS • MOTOR 2.5D ACTIVO';
 
-    leftInfo.append(this.zoneEl, this.statsEl);
+    leftInfo.append(zoneRow, this.statsEl);
 
     const rightControls = document.createElement('div');
     rightControls.className = 'pb-top-right';
 
     this.weaponBadgeEl = document.createElement('div');
     this.weaponBadgeEl.className = 'pb-wpn-badge';
-    this.weaponBadgeEl.textContent = 'PISTOLA TÁCTICA';
+    this.weaponBadgeEl.textContent = '[2] PISTOLA';
+
+    const mapBtn = document.createElement('button');
+    mapBtn.type = 'button';
+    mapBtn.className = 'pb-gear-btn pb-ui-btn';
+    mapBtn.title = 'Abrir Automapa Táctico [Tab]';
+    mapBtn.textContent = '🗺 MAPA';
 
     const gearBtn = document.createElement('button');
     gearBtn.type = 'button';
-    gearBtn.className = 'pb-gear-btn';
+    gearBtn.className = 'pb-gear-btn pb-ui-btn';
     gearBtn.title = 'Configuración de Motor y Sensibilidad';
     gearBtn.textContent = '⚙ OPCIONES';
 
-    rightControls.append(this.weaponBadgeEl, gearBtn);
+    rightControls.append(this.weaponBadgeEl, mapBtn, gearBtn);
     topBar.append(leftInfo, rightControls);
 
-    // Crisp retro crosshair + hitmarker X
+    // Colossal Final Boss Health & Phase Bar
+    this.bossBarWrapEl = document.createElement('div');
+    this.bossBarWrapEl.className = 'pb-boss-wrap pb-hidden-el';
+    this.bossBarWrapEl.innerHTML = `
+      <div class="pb-boss-hdr">
+        <span class="pb-boss-name">☠ OVERLORD MALAKOR</span>
+        <span id="pb-boss-phase" class="pb-boss-phase">FASE I</span>
+      </div>
+      <div class="pb-boss-track">
+        <div id="pb-boss-fill" class="pb-boss-fill"></div>
+        <span id="pb-boss-hp" class="pb-boss-hp">2200 / 2200</span>
+      </div>
+    `;
+    this.bossPhaseEl = this.bossBarWrapEl.querySelector('#pb-boss-phase') as HTMLDivElement;
+    this.bossFillEl = this.bossBarWrapEl.querySelector('#pb-boss-fill') as HTMLDivElement;
+    this.bossHpTxtEl = this.bossBarWrapEl.querySelector('#pb-boss-hp') as HTMLDivElement;
+
+    // Crosshair, Hitmarker & Contextual Focus Prompt
     this.crosshairEl = document.createElement('div');
     this.crosshairEl.className = 'pb-crosshair';
 
     this.hitmarkerEl = document.createElement('div');
     this.hitmarkerEl.className = 'pb-hitmarker';
 
-    // Toast notification banner
+    this.focusPromptEl = document.createElement('div');
+    this.focusPromptEl.className = 'pb-focus-prompt pb-hidden-el';
+
+    this.hazardBadgeEl = document.createElement('div');
+    this.hazardBadgeEl.className = 'pb-hazard-pill pb-hidden-el';
+
+    // Non-blocking CRT Terminal Story Card (pointer-events: none so mouse lock is never lost!)
+    this.terminalCardEl = document.createElement('div');
+    this.terminalCardEl.className = 'pb-term-card pb-hidden-el';
+    this.terminalCardEl.innerHTML = `
+      <div id="pb-term-title" class="pb-term-title"></div>
+      <div id="pb-term-body" class="pb-term-body"></div>
+      <div class="pb-term-foot">TRANSMISIÓN UAC // SE CIERRA AUTOMÁTICAMENTE</div>
+    `;
+    this.terminalTitleEl = this.terminalCardEl.querySelector('#pb-term-title') as HTMLDivElement;
+    this.terminalBodyEl = this.terminalCardEl.querySelector('#pb-term-body') as HTMLDivElement;
+
     this.toastEl = document.createElement('div');
     this.toastEl.className = 'pb-toast';
 
-    // Clear PC Pointer-Lock instruction notice
     this.promptEl = document.createElement('div');
     this.promptEl.className = 'pb-prompt';
     this.promptEl.innerHTML =
       '<strong>Clic en el juego para capturar ratón · ESC para soltar</strong>' +
-      '<span>WASD Mover · Clic Izq / F / Espacio Disparar · E Usar · 1–6 / Rueda Armas · Respaldo: Arrastra con Clic Derecho</span>';
+      '<span>WASD Mover · Clic Izq / F Disparar · E / Espacio Interactuar · Tab Automapa · 1–6 Armas</span>';
 
-    // Dramatic 0 HP Death Screen Overlay (pointer-events: none on backdrop, auto on retry button!)
+    // Dramatic 0 HP Death Screen
     this.deathOverlayEl = document.createElement('div');
     this.deathOverlayEl.className = 'pb-death-screen pb-hidden-death';
     this.deathOverlayEl.innerHTML = `
-      <div class="pb-death-card">
+      <div class="pb-death-card pb-modal-card">
         <div class="pb-death-title">SEÑAL VITAL PERDIDA</div>
         <div id="pb-death-sub" class="pb-death-sub">ABATIDO EN COMBATE</div>
-        <button type="button" id="pb-retry-btn" class="pb-retry-btn">↻ REINTENTAR AL INSTANTE [R]</button>
+        <button type="button" id="pb-retry-btn" class="pb-retry-btn pb-ui-btn">↻ REINTENTAR SECTOR [R]</button>
       </div>
     `;
     this.deathSubEl = this.deathOverlayEl.querySelector('#pb-death-sub') as HTMLDivElement;
     const retryBtn = this.deathOverlayEl.querySelector('#pb-retry-btn') as HTMLButtonElement;
-    retryBtn.addEventListener('click', (e) => {
-      e.stopPropagation();
-      this.gameLoop.restartMission();
-    });
-    retryBtn.addEventListener(
-      'touchend',
-      (e) => {
-        if (e.cancelable) e.preventDefault();
-        e.stopPropagation();
-        this.gameLoop.restartMission();
-      },
-      { passive: false }
-    );
+    this.bindActionBtn(retryBtn, () => this.gameLoop.restartMission());
 
-    // Classic DOOM Tactical Combat Status Bar
+    // Intermission Screen (Sector Completion Transition)
+    this.intermissionEl = document.createElement('div');
+    this.intermissionEl.className = 'pb-modal-overlay pb-hidden-el';
+
+    // Campaign Final Victory Screen
+    this.victoryEl = document.createElement('div');
+    this.victoryEl.className = 'pb-modal-overlay pb-hidden-el';
+
+    // Bottom Tactical Combat Status Bar (now with B/Y/R Keycard indicators!)
     const statusBar = document.createElement('div');
     statusBar.className = 'pb-statusbar';
-
     statusBar.innerHTML = `
       <div class="pb-stat-cell">
         <span class="pb-stat-lbl">SALUD</span>
@@ -153,18 +242,26 @@ export class HudOverlay {
       </div>
       <div class="pb-stat-cell">
         <span class="pb-stat-lbl">ARMADURA</span>
-        <strong id="pb-ar-val" class="pb-stat-num pb-ar-num">50%</strong>
+        <strong id="pb-ar-val" class="pb-stat-num pb-ar-num">25%</strong>
+      </div>
+      <div class="pb-keys-cell" title="Tarjetas de Acceso">
+        <span id="pb-k-blue" class="pb-key-chip pb-k-b">A</span>
+        <span id="pb-k-yellow" class="pb-key-chip pb-k-y">M</span>
+        <span id="pb-k-red" class="pb-key-chip pb-k-r">R</span>
       </div>
       <div class="pb-stat-cell pb-ammo-cell">
         <span class="pb-stat-lbl">MUNICIÓN</span>
-        <strong id="pb-am-val" class="pb-stat-num pb-am-num">75</strong>
-        <small id="pb-pool-val" class="pb-pool-txt">BAL 75 · CRT 14 · CÉL 50</small>
+        <strong id="pb-am-val" class="pb-stat-num pb-am-num">60</strong>
+        <small id="pb-pool-val" class="pb-pool-txt">BAL 60 · CRT 10 · CÉL 0</small>
       </div>
       <div class="pb-slots-cell" id="pb-slots-wrap"></div>
     `;
 
     this.healthValEl = statusBar.querySelector('#pb-hp-val') as HTMLElement;
     this.armorValEl = statusBar.querySelector('#pb-ar-val') as HTMLElement;
+    this.keyBlueEl = statusBar.querySelector('#pb-k-blue') as HTMLElement;
+    this.keyYellowEl = statusBar.querySelector('#pb-k-yellow') as HTMLElement;
+    this.keyRedEl = statusBar.querySelector('#pb-k-red') as HTMLElement;
     this.activeAmmoValEl = statusBar.querySelector('#pb-am-val') as HTMLElement;
     this.ammoPoolEl = statusBar.querySelector('#pb-pool-val') as HTMLElement;
 
@@ -197,13 +294,27 @@ export class HudOverlay {
     hud.append(
       this.fxOverlayEl,
       topBar,
+      this.bossBarWrapEl,
       this.crosshairEl,
       this.hitmarkerEl,
+      this.focusPromptEl,
+      this.hazardBadgeEl,
+      this.terminalCardEl,
       this.toastEl,
       this.promptEl,
       statusBar
     );
-    container.append(hud, this.deathOverlayEl, this.settingsPanel);
+    container.append(
+      hud,
+      this.deathOverlayEl,
+      this.intermissionEl,
+      this.victoryEl,
+      this.settingsPanel
+    );
+
+    this.bindActionBtn(mapBtn, () => {
+      this.automap.toggle();
+    });
 
     const toggleSettings = (e: Event): void => {
       e.stopPropagation();
@@ -226,16 +337,141 @@ export class HudOverlay {
 
     this.syncModeBanner(this.input.getMode(), this.input.isPointerLocked());
     this.input.onModeChange((mode, locked) => this.syncModeBanner(mode, locked));
-    this.syncFrameHud();
   }
 
-  syncFrameHud(): void {
+  /** Displays non-blocking story log card without pausing or releasing Pointer Lock */
+  showTerminalLog(log: TerminalLog): void {
+    this.terminalTitleEl.textContent = `▣ ${log.title}`;
+    this.terminalBodyEl.textContent = log.body;
+    this.terminalCardEl.classList.remove('pb-hidden-el');
+    window.clearTimeout(this.terminalTimeout);
+    this.terminalTimeout = window.setTimeout(() => {
+      this.terminalCardEl.classList.add('pb-hidden-el');
+    }, 7800);
+  }
+
+  hideTerminalLog(): void {
+    window.clearTimeout(this.terminalTimeout);
+    this.terminalCardEl.classList.add('pb-hidden-el');
+  }
+
+  /** Opens Sector Completion Intermission Screen */
+  showIntermission(
+    stats: SectorStatsSummary,
+    nextBriefing: string,
+    onContinue: () => void
+  ): void {
+    this.modalOpen = true;
+    this.hideTerminalLog();
+    this.automap.setOpen(false);
+    if (document.pointerLockElement) {
+      document.exitPointerLock?.();
+    }
+
+    this.intermissionEl.innerHTML = `
+      <div class="pb-inter-card pb-modal-card">
+        <div class="pb-inter-tag">TRANSMISIÓN UAC // SECTOR ASEGURADO</div>
+        <div class="pb-inter-title">${stats.levelTitle}</div>
+        <div class="pb-inter-grid">
+          <div class="pb-inter-stat"><span>HOSTILES ELIMINADOS</span><strong>${stats.killPct}% (${stats.kills}/${stats.totalEnemies})</strong></div>
+          <div class="pb-inter-stat"><span>SUMINISTROS RECOGIDOS</span><strong>${stats.itemPct}% (${stats.items}/${stats.totalItems})</strong></div>
+          <div class="pb-inter-stat"><span>SECRETOS DESCUBIERTOS</span><strong>${stats.secretPct}% (${stats.secrets}/${stats.totalSecrets})</strong></div>
+          <div class="pb-inter-stat"><span>TIEMPO DE OPERACIÓN</span><strong>${formatTimeMMSS(stats.timeSec)}</strong></div>
+        </div>
+        <div class="pb-inter-lore">${nextBriefing}</div>
+        <button type="button" id="pb-next-lvl-btn" class="pb-next-btn pb-ui-btn">▶ DESPLEGAR EN SIGUIENTE SECTOR [ENTER / ESPACIO]</button>
+      </div>
+    `;
+    this.intermissionEl.classList.remove('pb-hidden-el');
+    this.syncModeBanner(this.input.getMode(), this.input.isPointerLocked());
+
+    const nextBtn = this.intermissionEl.querySelector('#pb-next-lvl-btn') as HTMLButtonElement;
+    this.bindActionBtn(nextBtn, () => {
+      this.hideModals();
+      onContinue();
+    });
+  }
+
+  /** Opens Final Campaign Victory Screen after destroying Overlord Malakor */
+  showVictory(summary: CampaignVictorySummary, onNewCampaign: () => void): void {
+    this.modalOpen = true;
+    this.hideTerminalLog();
+    this.automap.setOpen(false);
+    if (document.pointerLockElement) {
+      document.exitPointerLock?.();
+    }
+
+    this.victoryEl.innerHTML = `
+      <div class="pb-inter-card pb-victory-card pb-modal-card">
+        <div class="pb-inter-tag" style="color:#78ffaa">OPERACIÓN COMPLETADA // BRECHA DE FOBOS CERRADA</div>
+        <div class="pb-inter-title" style="color:#ffd166">¡VICTORIA EN PHOBOS BREACH!</div>
+        <div class="pb-inter-grid">
+          <div class="pb-inter-stat"><span>BAJAS DE CAMPAÑA</span><strong>${summary.killPct}% (${summary.totalKills}/${summary.totalEnemies})</strong></div>
+          <div class="pb-inter-stat"><span>SUMINISTROS TOTALES</span><strong>${summary.itemPct}% (${summary.totalItems}/${summary.maxItems})</strong></div>
+          <div class="pb-inter-stat"><span>SECRETOS TOTALES</span><strong>${summary.secretPct}% (${summary.totalSecrets}/${summary.maxSecrets})</strong></div>
+          <div class="pb-inter-stat"><span>TIEMPO TOTAL</span><strong>${formatTimeMMSS(summary.totalTimeSec)}</strong></div>
+        </div>
+        <div class="pb-inter-lore">${summary.epilogueText}</div>
+        <button type="button" id="pb-new-camp-btn" class="pb-next-btn pb-ui-btn">↻ INICIAR NUEVA CAMPAÑA</button>
+      </div>
+    `;
+    this.victoryEl.classList.remove('pb-hidden-el');
+    this.syncModeBanner(this.input.getMode(), this.input.isPointerLocked());
+
+    const btn = this.victoryEl.querySelector('#pb-new-camp-btn') as HTMLButtonElement;
+    this.bindActionBtn(btn, () => {
+      this.hideModals();
+      onNewCampaign();
+    });
+  }
+
+  hideModals(): void {
+    this.modalOpen = false;
+    this.intermissionEl.classList.add('pb-hidden-el');
+    this.victoryEl.classList.add('pb-hidden-el');
+    this.syncModeBanner(this.input.getMode(), this.input.isPointerLocked());
+  }
+
+  /** Exposes top-left HUD corner for the hidden 5-rapid-tap mobile/PC developer gesture */
+  getTopLeftElement(): HTMLElement {
+    return this.topLeftEl;
+  }
+
+  /** Hides PC pointer-lock prompt cleanly while Developer Panel is open */
+  setDevPanelOpen(open: boolean): void {
+    this.devPanelOpen = open;
+    this.syncModeBanner(this.input.getMode(), this.input.isPointerLocked());
+  }
+
+  /** Reports whether any modal or settings overlay currently needs a visible mouse cursor */
+  hasBlockingOverlayOpen(): boolean {
+    return this.modalOpen || this.settingsOpen;
+  }
+
+  /** Displays discreet golden [DEV: GOD] (and AMMO/NOCLIP) HUD badges only when active */
+  updateDevFlags(flags: DevFlags): void {
+    const tags: string[] = [];
+    if (flags.godMode) tags.push('[DEV: GOD]');
+    if (flags.infiniteAmmo) tags.push('[DEV: AMMO]');
+    if (flags.noclip) tags.push('[DEV: NOCLIP]');
+
+    if (tags.length === 0) {
+      this.devBadgeEl.textContent = '';
+      this.devBadgeEl.classList.add('pb-hidden-el');
+    } else {
+      this.devBadgeEl.textContent = tags.join(' ');
+      this.devBadgeEl.classList.remove('pb-hidden-el');
+    }
+  }
+
+  syncFrameHud(focus: InteractionFocus | null = null): void {
     const p = this.playerState;
     const fx = this.combat.screenFx;
     const wpn = this.combat.weaponState.activeWeapon;
+    const bossInfo = this.combat.bossHudInfo;
 
     // 1. Dramatic Death Screen Toggle
-    const showDeath = p.isDead && p.deathTimer > 0.22;
+    const showDeath = p.isDead && p.deathTimer > 0.22 && !this.modalOpen;
     if (showDeath !== this.lastDeathVisible) {
       this.lastDeathVisible = showDeath;
       this.deathOverlayEl.classList.toggle('pb-hidden-death', !showDeath);
@@ -247,14 +483,53 @@ export class HudOverlay {
       this.syncModeBanner(this.input.getMode(), this.input.isPointerLocked());
     }
 
-    // 2. Hitmarker visibility
+    // 2. Final Boss Top Health & Phase Bar
+    const showBoss = bossInfo.visible && !this.modalOpen;
+    if (showBoss !== this.lastBossVisible) {
+      this.lastBossVisible = showBoss;
+      this.bossBarWrapEl.classList.toggle('pb-hidden-el', !showBoss);
+    }
+    if (showBoss) {
+      this.bossPhaseEl.textContent = bossInfo.phaseLabel;
+      const pct = Math.max(0, Math.min(100, (bossInfo.hp / bossInfo.maxHp) * 100));
+      this.bossFillEl.style.width = `${pct.toFixed(1)}%`;
+      this.bossHpTxtEl.textContent = `${Math.ceil(bossInfo.hp)} / ${bossInfo.maxHp}`;
+    }
+
+    // 3. Contextual Interaction Prompt
+    const promptHtml = !p.isDead && !this.modalOpen ? this.buildFocusPromptHtml(focus) : '';
+    if (promptHtml !== this.lastFocusHtml) {
+      this.lastFocusHtml = promptHtml;
+      if (promptHtml) {
+        this.focusPromptEl.innerHTML = promptHtml;
+        this.focusPromptEl.classList.remove('pb-hidden-el');
+      } else {
+        this.focusPromptEl.classList.add('pb-hidden-el');
+      }
+    }
+
+    // 4. Environmental Hazard Warning Pill
+    const haz = !p.isDead && !this.modalOpen ? this.combat.activeFloorHazard : null;
+    const hazStr =
+      haz === 'lava'
+        ? '⚠ MAGMA VOLCÁNICO // DAÑO TÉRMICO'
+        : haz === 'acid'
+          ? '⚠ SUELO TÓXICO // DAÑO RADIACTIVO'
+          : '';
+    if (hazStr !== this.lastHazardStr) {
+      this.lastHazardStr = hazStr;
+      this.hazardBadgeEl.textContent = hazStr;
+      this.hazardBadgeEl.classList.toggle('pb-hidden-el', !hazStr);
+    }
+
+    // 5. Hitmarker visibility
     const showHit = fx.hitmarkerTimer > 0 && !p.isDead;
     if (showHit !== this.lastHitmarkerVisible) {
       this.lastHitmarkerVisible = showHit;
       this.hitmarkerEl.classList.toggle('pb-hit-on', showHit);
     }
 
-    // 3. Directional Crimson Damage Flash / Death Tint / BFG Flash / Pickup Gold Flash
+    // 6. Fullscreen VFX Tint (Death / Directional Red / BFG / Pickup / Boss Phase 3 Fury Pulse!)
     let bgCss = '';
     if (p.isDead) {
       const a = Math.min(0.68, 0.35 + p.deathTimer * 0.28).toFixed(3);
@@ -267,13 +542,16 @@ export class HudOverlay {
     } else if (fx.pickupFlash > 0.01) {
       const a = Math.min(0.4, fx.pickupFlash * 0.42).toFixed(3);
       bgCss = `rgba(255, 210, 75, ${a})`;
+    } else if (bossInfo.furyPulse > 0.01) {
+      const a = bossInfo.furyPulse.toFixed(3);
+      bgCss = `radial-gradient(circle, transparent 45%, rgba(195, 12, 22, ${a}) 100%)`;
     }
     if (bgCss !== this.lastFxCss) {
       this.lastFxCss = bgCss;
       this.fxOverlayEl.style.background = bgCss || 'transparent';
     }
 
-    // 4. Health & Armor counters
+    // 7. Health, Armor & Keycards
     if (p.health !== this.lastHealth) {
       this.lastHealth = p.health;
       this.healthValEl.textContent = `${p.health}%`;
@@ -290,9 +568,19 @@ export class HudOverlay {
       this.armorValEl.textContent = `${p.armor}%`;
     }
 
-    // 5. Active ammo & ammo pool
+    const keysMask =
+      (p.keys.blue ? 1 : 0) | (p.keys.yellow ? 2 : 0) | (p.keys.red ? 4 : 0);
+    if (keysMask !== this.lastKeysMask) {
+      this.lastKeysMask = keysMask;
+      this.keyBlueEl.classList.toggle('pb-key-on', p.keys.blue);
+      this.keyYellowEl.classList.toggle('pb-key-on', p.keys.yellow);
+      this.keyRedEl.classList.toggle('pb-key-on', p.keys.red);
+    }
+
+    // 8. Active ammo & ammo pool
+    const devInfAmmo = this.combat.getDevFlags().infiniteAmmo;
     const activeCount = getAmmoCountForWeapon(wpn, p.ammo);
-    const activeStr = activeCount === null ? '∞' : String(activeCount);
+    const activeStr = activeCount === null || devInfAmmo ? '∞' : String(activeCount);
     if (activeStr !== this.lastActiveAmmoStr) {
       this.lastActiveAmmoStr = activeStr;
       this.activeAmmoValEl.textContent = activeStr;
@@ -304,7 +592,7 @@ export class HudOverlay {
       this.ammoPoolEl.textContent = poolStr;
     }
 
-    // 6. Weapon slots [1..6] & top weapon badge
+    // 9. Weapon slots [1..6]
     let mask = 0;
     for (const wid of ALL_WEAPON_IDS) {
       if (p.unlockedWeapons[wid]) mask |= 1 << wid;
@@ -317,10 +605,38 @@ export class HudOverlay {
       for (const wid of ALL_WEAPON_IDS) {
         const btn = this.slotButtons.get(wid);
         if (!btn) continue;
-        const unlocked = p.unlockedWeapons[wid];
-        btn.classList.toggle('pb-slot-unlocked', unlocked);
+        btn.classList.toggle('pb-slot-unlocked', p.unlockedWeapons[wid]);
         btn.classList.toggle('pb-slot-active', wid === wpn);
       }
+    }
+  }
+
+  private buildFocusPromptHtml(focus: InteractionFocus | null): string {
+    if (!focus) return '';
+    const keyVerb = this.input.getMode() === 'touch' ? '[USAR]' : '[E]';
+
+    switch (focus.kind) {
+      case 'door':
+        return `<span class="pb-fp-ok">${keyVerb} Abrir puerta</span>`;
+      case 'key_door': {
+        const label = focus.keyColor ? KEY_LABEL_ES[focus.keyColor] : '';
+        return `<span class="pb-fp-ok">${keyVerb} Abrir puerta ${label}</span>`;
+      }
+      case 'locked_door': {
+        const c = focus.keyColor ?? 'blue';
+        const col =
+          c === 'blue' ? '#58a8ff' : c === 'yellow' ? '#ffd43b' : '#ff524f';
+        return `<span style="color:${col}">🔒 Requiere Tarjeta ${KEY_LABEL_ES[c]}</span>`;
+      }
+      case 'terminal':
+        return `<span class="pb-fp-term">${keyVerb} Leer terminal</span>`;
+      case 'exit':
+        return `<span class="pb-fp-exit">${keyVerb} Activar esclusa de salida</span>`;
+      case 'secret':
+        // Keep secret walls subtle unless inspecting nose-to-wall!
+        return focus.dist <= 1.12
+          ? `<span class="pb-fp-sec">${keyVerb} Examinar muro</span>`
+          : '';
     }
   }
 
@@ -355,12 +671,33 @@ export class HudOverlay {
     window.clearTimeout(this.toastTimeout);
     this.toastTimeout = window.setTimeout(() => {
       this.toastEl.classList.remove('pb-visible');
-    }, 2400);
+    }, 2600);
+  }
+
+  private bindActionBtn(btn: HTMLButtonElement, fn: () => void): void {
+    btn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      fn();
+    });
+    btn.addEventListener(
+      'touchend',
+      (e) => {
+        if (e.cancelable) e.preventDefault();
+        e.stopPropagation();
+        fn();
+      },
+      { passive: false }
+    );
   }
 
   private syncModeBanner(mode: DeviceInputMode, locked: boolean): void {
     const showPcPrompt =
-      mode === 'pc' && !locked && !this.settingsOpen && !this.playerState.isDead;
+      mode === 'pc' &&
+      !locked &&
+      !this.settingsOpen &&
+      !this.devPanelOpen &&
+      !this.modalOpen &&
+      !this.playerState.isDead;
     this.promptEl.classList.toggle('pb-hidden-prompt', !showPcPrompt);
   }
 
@@ -391,7 +728,7 @@ export class HudOverlay {
         <span>SENSIBILIDAD TÁCTIL: <b id="pb-ts-val">${settings.touchSensitivity.toFixed(1)}x</b></span>
         <input id="pb-ts-range" type="range" min="0.3" max="2.6" step="0.1" value="${settings.touchSensitivity}" />
       </label>
-      <button type="button" id="pb-close-set" class="pb-close-btn">VOLVER AL COMBATE</button>
+      <button type="button" id="pb-close-set" class="pb-close-btn pb-ui-btn">VOLVER AL COMBATE</button>
     `;
 
     const resSelect = panel.querySelector('#pb-res-select') as HTMLSelectElement;
@@ -421,7 +758,7 @@ export class HudOverlay {
       this.settingsOpen = false;
       panel.classList.remove('pb-open');
       this.syncModeBanner(this.input.getMode(), this.input.isPointerLocked());
-      if (this.input.getMode() === 'pc' && !this.playerState.isDead) {
+      if (this.input.getMode() === 'pc' && !this.playerState.isDead && !this.modalOpen) {
         this.input.requestPointerLock();
       }
     });
@@ -440,6 +777,9 @@ export class HudOverlay {
         z-index: 15;
         pointer-events: none;
       }
+      .pb-hidden-el {
+        display: none !important;
+      }
       .pb-fx-layer {
         position: absolute;
         inset: 0;
@@ -455,8 +795,22 @@ export class HudOverlay {
                  calc(env(safe-area-inset-right, 0px) + 12px)
                  6px
                  calc(env(safe-area-inset-left, 0px) + 12px);
-        background: linear-gradient(to bottom, rgba(8, 6, 10, 0.8), rgba(8, 6, 10, 0));
+        background: linear-gradient(to bottom, rgba(8, 6, 10, 0.82), rgba(8, 6, 10, 0));
         pointer-events: none;
+      }
+      .pb-top-left {
+        pointer-events: auto;
+        user-select: none;
+        -webkit-user-select: none;
+        -webkit-tap-highlight-color: transparent;
+        touch-action: manipulation;
+        cursor: default;
+      }
+      .pb-zone-row {
+        display: flex;
+        align-items: center;
+        flex-wrap: wrap;
+        gap: 6px;
       }
       .pb-zone {
         font-size: 12px;
@@ -464,6 +818,18 @@ export class HudOverlay {
         color: #f0b254;
         letter-spacing: 1px;
         text-shadow: 0 1px 3px #000;
+      }
+      .pb-dev-badges {
+        font-size: 10px;
+        font-weight: 800;
+        color: #ffd166;
+        background: rgba(52, 38, 10, 0.78);
+        border: 1px solid rgba(255, 209, 102, 0.72);
+        border-radius: 3px;
+        padding: 1px 5px;
+        letter-spacing: 0.7px;
+        text-shadow: 0 1px 2px #000;
+        box-shadow: 0 0 8px rgba(255, 209, 102, 0.28);
       }
       .pb-stats {
         font-size: 11px;
@@ -474,7 +840,7 @@ export class HudOverlay {
       .pb-top-right {
         display: flex;
         align-items: center;
-        gap: 8px;
+        gap: 6px;
         pointer-events: none;
       }
       .pb-wpn-badge {
@@ -491,7 +857,7 @@ export class HudOverlay {
         font-family: inherit;
         font-size: 11px;
         font-weight: 700;
-        padding: 5px 9px;
+        padding: 5px 8px;
         color: #e8e2d9;
         background: rgba(28, 24, 34, 0.82);
         border: 1px solid rgba(220, 205, 190, 0.42);
@@ -503,6 +869,63 @@ export class HudOverlay {
         border-color: #f0b254;
         color: #fff;
       }
+
+      /* Dedicated Top Boss Health & Phase Bar */
+      .pb-boss-wrap {
+        position: absolute;
+        left: 50%;
+        top: calc(env(safe-area-inset-top, 0px) + 46px);
+        transform: translateX(-50%);
+        width: min(440px, 88vw);
+        padding: 6px 10px;
+        background: rgba(16, 6, 10, 0.88);
+        border: 1.5px solid rgba(255, 72, 62, 0.72);
+        border-radius: 4px;
+        box-shadow: 0 6px 20px rgba(0, 0, 0, 0.8);
+        pointer-events: none;
+      }
+      .pb-boss-hdr {
+        display: flex;
+        justify-content: space-between;
+        align-items: center;
+        font-size: 11px;
+        font-weight: 700;
+        margin-bottom: 4px;
+      }
+      .pb-boss-name {
+        color: #ff5c4d;
+        letter-spacing: 1.2px;
+      }
+      .pb-boss-phase {
+        color: #ffd166;
+        font-size: 9.5px;
+      }
+      .pb-boss-track {
+        position: relative;
+        height: 13px;
+        background: #1c0b10;
+        border: 1px solid rgba(255, 120, 100, 0.35);
+        border-radius: 2px;
+        overflow: hidden;
+      }
+      .pb-boss-fill {
+        height: 100%;
+        width: 100%;
+        background: linear-gradient(to right, #9e1915, #ff3d2e, #ffb03b);
+        transition: width 0.08s linear;
+      }
+      .pb-boss-hp {
+        position: absolute;
+        inset: 0;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        font-size: 9.5px;
+        font-weight: 700;
+        color: #fff;
+        text-shadow: 0 1px 2px #000;
+      }
+
       .pb-crosshair {
         position: absolute;
         left: 50%;
@@ -572,10 +995,88 @@ export class HudOverlay {
         transform: translate(-50%, -50%) rotate(45deg) scale(1.05);
       }
 
+      /* Contextual Look-At Prompt below Crosshair */
+      .pb-focus-prompt {
+        position: absolute;
+        left: 50%;
+        top: calc(50% + 22px);
+        transform: translateX(-50%);
+        padding: 4px 10px;
+        font-size: 11.5px;
+        font-weight: 700;
+        letter-spacing: 0.5px;
+        background: rgba(10, 12, 16, 0.82);
+        border: 1px solid rgba(220, 210, 195, 0.38);
+        border-radius: 3px;
+        white-space: nowrap;
+        text-shadow: 0 1px 2px #000;
+        pointer-events: none;
+      }
+      .pb-fp-ok {
+        color: #f4e8d8;
+      }
+      .pb-fp-term {
+        color: #6effb8;
+      }
+      .pb-fp-exit {
+        color: #ffd166;
+      }
+      .pb-fp-sec {
+        color: #d8c8a8;
+      }
+
+      /* Environmental Floor Hazard Badge */
+      .pb-hazard-pill {
+        position: absolute;
+        left: 50%;
+        bottom: calc(env(safe-area-inset-bottom, 0px) + 66px);
+        transform: translateX(-50%);
+        padding: 3px 10px;
+        font-size: 10.5px;
+        font-weight: 700;
+        color: #fff2a6;
+        background: rgba(165, 32, 16, 0.84);
+        border: 1px solid #ff8c52;
+        border-radius: 3px;
+        pointer-events: none;
+      }
+
+      /* Non-Blocking CRT Terminal Story Card */
+      .pb-term-card {
+        position: absolute;
+        left: calc(env(safe-area-inset-left, 0px) + 14px);
+        top: calc(env(safe-area-inset-top, 0px) + 56px);
+        width: min(330px, 84vw);
+        padding: 10px 12px;
+        background: rgba(8, 22, 16, 0.9);
+        border: 1.5px solid rgba(85, 240, 150, 0.65);
+        border-left: 4px solid #55f096;
+        border-radius: 4px;
+        box-shadow: 0 8px 24px rgba(0, 0, 0, 0.8);
+        pointer-events: none;
+      }
+      .pb-term-title {
+        font-size: 11px;
+        font-weight: 700;
+        color: #7dffb3;
+        margin-bottom: 5px;
+        letter-spacing: 0.6px;
+      }
+      .pb-term-body {
+        font-size: 11px;
+        line-height: 1.42;
+        color: #d6f7e2;
+      }
+      .pb-term-foot {
+        margin-top: 6px;
+        font-size: 8.5px;
+        color: rgba(130, 220, 165, 0.7);
+      }
+
       .pb-toast {
         position: absolute;
         left: 50%;
-        top: calc(env(safe-area-inset-top, 0px) + 52px);
+        top: calc(env(safe-area-inset-top, 0px) + 92px);
         transform: translateX(-50%);
         padding: 5px 12px;
         font-size: 11px;
@@ -626,8 +1127,9 @@ export class HudOverlay {
         display: none !important;
       }
 
-      /* Dramatic 0 HP Death Screen (mounted at root above touch zones when dead) */
-      .pb-death-screen {
+      /* Death, Intermission & Victory Modals */
+      .pb-death-screen,
+      .pb-modal-overlay {
         position: absolute;
         inset: 0;
         z-index: 35;
@@ -636,21 +1138,35 @@ export class HudOverlay {
         justify-content: center;
         pointer-events: none;
       }
+      .pb-modal-overlay {
+        background: rgba(6, 5, 10, 0.76);
+        pointer-events: auto;
+      }
       .pb-hidden-death {
         display: none !important;
       }
-      .pb-death-card {
+      .pb-death-card,
+      .pb-inter-card {
         display: flex;
         flex-direction: column;
         align-items: center;
         gap: 10px;
-        padding: 20px 28px;
-        max-width: 90%;
-        background: rgba(14, 5, 7, 0.88);
-        border: 2px solid rgba(255, 68, 56, 0.78);
+        padding: 20px 26px;
+        width: min(490px, 92vw);
+        background: rgba(14, 10, 18, 0.95);
+        border: 2px solid rgba(240, 178, 84, 0.75);
         border-radius: 6px;
-        box-shadow: 0 12px 38px rgba(0, 0, 0, 0.9);
+        box-shadow: 0 14px 42px rgba(0, 0, 0, 0.92);
         text-align: center;
+        pointer-events: auto;
+      }
+      .pb-death-card {
+        width: auto;
+        background: rgba(14, 5, 7, 0.9);
+        border-color: rgba(255, 68, 56, 0.78);
+      }
+      .pb-victory-card {
+        border-color: rgba(110, 255, 160, 0.82);
       }
       .pb-death-title {
         font-size: 22px;
@@ -665,13 +1181,60 @@ export class HudOverlay {
         color: #ebd5d0;
         letter-spacing: 0.8px;
       }
-      .pb-retry-btn {
-        margin-top: 6px;
-        padding: 11px 22px;
-        font-family: inherit;
-        font-size: 13px;
+      .pb-inter-tag {
+        font-size: 10.5px;
         font-weight: 700;
-        letter-spacing: 1px;
+        color: #f0b254;
+        letter-spacing: 1.2px;
+      }
+      .pb-inter-title {
+        font-size: 19px;
+        font-weight: 700;
+        color: #fff3df;
+        letter-spacing: 1.4px;
+      }
+      .pb-inter-grid {
+        display: grid;
+        grid-template-columns: repeat(2, 1fr);
+        gap: 8px;
+        width: 100%;
+        margin: 4px 0;
+      }
+      .pb-inter-stat {
+        display: flex;
+        flex-direction: column;
+        gap: 2px;
+        padding: 7px 8px;
+        background: rgba(26, 22, 34, 0.85);
+        border: 1px solid rgba(220, 200, 175, 0.22);
+        border-radius: 4px;
+      }
+      .pb-inter-stat span {
+        font-size: 9px;
+        color: #b8afa4;
+      }
+      .pb-inter-stat strong {
+        font-size: 13.5px;
+        color: #78ffaa;
+      }
+      .pb-inter-lore {
+        font-size: 11.5px;
+        line-height: 1.48;
+        color: #dfd7cc;
+        padding: 8px 10px;
+        background: rgba(8, 7, 12, 0.65);
+        border-left: 3px solid #f0b254;
+        text-align: left;
+        width: 100%;
+      }
+      .pb-retry-btn,
+      .pb-next-btn {
+        margin-top: 6px;
+        padding: 11px 20px;
+        font-family: inherit;
+        font-size: 12.5px;
+        font-weight: 700;
+        letter-spacing: 0.9px;
         color: #fff;
         background: linear-gradient(to bottom, #c92f22, #851811);
         border: 1.5px solid #ff8c75;
@@ -679,12 +1242,15 @@ export class HudOverlay {
         cursor: pointer;
         pointer-events: auto;
         touch-action: manipulation;
-        box-shadow: 0 4px 16px rgba(210, 35, 25, 0.5);
+      }
+      .pb-next-btn {
+        width: 100%;
+        background: linear-gradient(to bottom, #248f4e, #155c31);
+        border-color: #78ffaa;
       }
       .pb-retry-btn:hover,
-      .pb-retry-btn:active {
-        filter: brightness(1.2);
-        transform: scale(0.98);
+      .pb-next-btn:hover {
+        filter: brightness(1.18);
       }
 
       /* Bottom Tactical Combat Status Bar */
@@ -695,7 +1261,7 @@ export class HudOverlay {
         transform: translateX(-50%);
         display: flex;
         align-items: center;
-        gap: 10px;
+        gap: 9px;
         padding: 6px 12px;
         background: rgba(14, 12, 18, 0.84);
         border: 1px solid rgba(190, 175, 160, 0.34);
@@ -708,13 +1274,46 @@ export class HudOverlay {
         display: flex;
         flex-direction: column;
         align-items: center;
-        min-width: 58px;
+        min-width: 54px;
+      }
+      .pb-keys-cell {
+        display: flex;
+        flex-direction: column;
+        gap: 2px;
+        padding: 0 4px;
+      }
+      .pb-key-chip {
+        width: 15px;
+        height: 11px;
+        font-size: 8px;
+        line-height: 11px;
+        text-align: center;
+        font-weight: 700;
+        border-radius: 2px;
+        opacity: 0.2;
+        border: 1px solid rgba(255, 255, 255, 0.25);
+      }
+      .pb-k-b {
+        background: #2b82ff;
+        color: #fff;
+      }
+      .pb-k-y {
+        background: #f5c422;
+        color: #111;
+      }
+      .pb-k-r {
+        background: #f0322e;
+        color: #fff;
+      }
+      .pb-key-chip.pb-key-on {
+        opacity: 1;
+        box-shadow: 0 0 6px currentColor;
       }
       .pb-ammo-cell {
-        min-width: 118px;
+        min-width: 112px;
         border-left: 1px solid rgba(255, 255, 255, 0.12);
         border-right: 1px solid rgba(255, 255, 255, 0.12);
-        padding: 0 10px;
+        padding: 0 9px;
       }
       .pb-stat-lbl {
         font-size: 8.5px;
@@ -833,30 +1432,30 @@ export class HudOverlay {
 
       @media (max-width: 760px) {
         .pb-statusbar {
-          gap: 6px;
-          padding: 4px 8px;
+          gap: 5px;
+          padding: 4px 7px;
           bottom: calc(env(safe-area-inset-bottom, 0px) + 4px);
         }
         .pb-stat-cell {
-          min-width: 44px;
+          min-width: 40px;
         }
         .pb-ammo-cell {
-          min-width: 74px;
-          padding: 0 6px;
+          min-width: 64px;
+          padding: 0 5px;
         }
         .pb-stat-num {
-          font-size: 13.5px;
+          font-size: 13px;
         }
         .pb-pool-txt {
           display: none;
         }
         .pb-slot-btn {
-          width: 19px;
-          height: 21px;
-          font-size: 10px;
+          width: 18px;
+          height: 20px;
+          font-size: 9.5px;
         }
-        .pb-death-title {
-          font-size: 18px;
+        .pb-inter-title {
+          font-size: 15px;
         }
       }
 
@@ -865,8 +1464,11 @@ export class HudOverlay {
           top: calc(env(safe-area-inset-top, 0px) + 42px);
           bottom: auto;
         }
+        .pb-boss-wrap {
+          top: calc(env(safe-area-inset-top, 0px) + 84px);
+        }
         .pb-toast {
-          top: calc(env(safe-area-inset-top, 0px) + 88px);
+          top: calc(env(safe-area-inset-top, 0px) + 128px);
         }
         .pb-zone {
           font-size: 10px;
