@@ -141,6 +141,32 @@ function buildLevel1Hangar(): LevelMap {
       { x: 24.5, y: 23.5, archetype: 'imp', angle: -Math.PI * 0.5 },
       { x: 28.5, y: 27.5, archetype: 'demon', angle: -Math.PI * 0.5 },
       { x: 25.5, y: 27.5, archetype: 'trooper', angle: 0 }
+    ],
+    props: [
+      // ROOM 1 MASSACRE (right in front of player spawn at 3.5, 2.5!):
+      { x: 5.8, y: 4.8, kind: 'marine_flicker' },
+      { x: 1.7, y: 5.8, kind: 'marine_slumped' },
+      { x: 4.6, y: 5.6, kind: 'marine_gear' },
+      // Central Cargo Hangar & Radar Tower carnage
+      { x: 9.2, y: 6.4, kind: 'marine_gear' },
+      { x: 12.4, y: 13.5, kind: 'marine_slumped' },
+      { x: 25.4, y: 2.4, kind: 'marine_flicker' },
+      { x: 19.6, y: 11.6, kind: 'blood_pool' },
+      // Security Wing & Final Airlock slaughter
+      { x: 24.4, y: 15.5, kind: 'marine_slumped' },
+      { x: 27.5, y: 22.4, kind: 'marine_flicker' },
+      { x: 29.2, y: 28.6, kind: 'marine_gear' }
+    ],
+    wallOverrides: [
+      { x: 7, y: 2, texture: TextureId.WALL_BLOOD_WARNING },
+      { x: 4, y: 7, texture: TextureId.TECH_WALL_CLAWS },
+      { x: 14, y: 8, texture: TextureId.WALL_BLOOD_WARNING },
+      { x: 23, y: 15, texture: TextureId.TECH_WALL_CLAWS },
+      { x: 27, y: 26, texture: TextureId.WALL_BLOOD_WARNING }
+    ],
+    alarmZones: [
+      { x0: 5, y0: 4, x1: 9, y1: 6 },
+      { x0: 24, y0: 27, x1: 30, y1: 29 }
     ]
   });
 }
@@ -277,6 +303,29 @@ function buildLevel2PlasmaReactors(): LevelMap {
       { x: 21.5, y: 24.5, archetype: 'imp', angle: -Math.PI * 0.5 },
       { x: 28.5, y: 26.5, archetype: 'hellknight', angle: -Math.PI * 0.5 },
       { x: 27.5, y: 29.5, archetype: 'demon', angle: -Math.PI * 0.5 }
+    ],
+    props: [
+      // Cryo Reception & Specimen Lab massacre
+      { x: 5.4, y: 2.2, kind: 'marine_flicker' },
+      { x: 2.2, y: 4.4, kind: 'marine_gear' },
+      { x: 9.2, y: 2.5, kind: 'marine_slumped' },
+      { x: 2.4, y: 6.6, kind: 'marine_flicker' },
+      { x: 8.5, y: 9.5, kind: 'gib_pile' },
+      // Plasma Reactor Core & Abyssal Elevator carnage
+      { x: 18.4, y: 17.5, kind: 'marine_slumped' },
+      { x: 23.6, y: 14.6, kind: 'marine_gear' },
+      { x: 16.5, y: 24.5, kind: 'marine_flicker' },
+      { x: 26.4, y: 28.5, kind: 'gib_pile' }
+    ],
+    wallOverrides: [
+      { x: 7, y: 1, texture: TextureId.LAB_WALL_BLOOD },
+      { x: 10, y: 6, texture: TextureId.LAB_WALL_CLAWS },
+      { x: 17, y: 18, texture: TextureId.LAB_WALL_BLOOD },
+      { x: 25, y: 27, texture: TextureId.LAB_WALL_CLAWS }
+    ],
+    alarmZones: [
+      { x0: 18, y0: 14, x1: 24, y1: 21 },
+      { x0: 26, y0: 28, x1: 30, y1: 30 }
     ]
   });
 }
@@ -409,6 +458,25 @@ function buildLevel3BasaltCatacombs(): LevelMap {
       { x: 8.5, y: 25.5, archetype: 'spectre', angle: 0 },
       { x: 27.5, y: 22.8, archetype: 'imp', angle: Math.PI },
       { x: 18.5, y: 27.5, archetype: 'demon', angle: -Math.PI * 0.5 }
+    ],
+    props: [
+      // Collapsed Mining Outpost Omega Squad remains
+      { x: 4.8, y: 2.2, kind: 'marine_slumped' },
+      { x: 2.4, y: 4.3, kind: 'marine_flicker' },
+      { x: 8.6, y: 2.4, kind: 'marine_gear' },
+      // Basalt Bastion & Blood Catacombs
+      { x: 27.4, y: 8.6, kind: 'marine_flicker' },
+      { x: 15.6, y: 13.6, kind: 'marine_slumped' },
+      { x: 21.4, y: 13.6, kind: 'gib_pile' },
+      { x: 14.5, y: 27.5, kind: 'marine_flicker' },
+      { x: 22.5, y: 27.5, kind: 'marine_gear' }
+    ],
+    wallOverrides: [
+      { x: 6, y: 1, texture: TextureId.WALL_BLOOD_WARNING },
+      { x: 5, y: 5, texture: TextureId.TECH_WALL_CLAWS }
+    ],
+    alarmZones: [
+      { x0: 1, y0: 1, x1: 5, y1: 4 }
     ]
   });
 }
@@ -508,6 +576,19 @@ function buildLevel4BreachThrone(): LevelMap {
       { x: 7.5, y: 15.5, archetype: 'imp', angle: -Math.PI * 0.5 },
       { x: 24.5, y: 15.5, archetype: 'imp', angle: -Math.PI * 0.5 },
       { x: 16.0, y: 18.5, archetype: 'overlord', angle: -Math.PI * 0.5 }
+    ],
+    props: [
+      // Fallen Protocol Zero Vanguard before Malakor's Blast Door & inside the Cathedral
+      { x: 13.6, y: 2.4, kind: 'marine_slumped' },
+      { x: 17.6, y: 2.4, kind: 'marine_flicker' },
+      { x: 15.8, y: 4.4, kind: 'marine_gear' },
+      { x: 13.5, y: 8.5, kind: 'gib_pile' },
+      { x: 18.5, y: 8.5, kind: 'marine_flicker' },
+      { x: 10.5, y: 15.5, kind: 'gib_pile' },
+      { x: 21.5, y: 15.5, kind: 'gib_pile' }
+    ],
+    alarmZones: [
+      { x0: 11, y0: 1, x1: 19, y1: 4 }
     ]
   });
 }

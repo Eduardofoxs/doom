@@ -12,6 +12,7 @@ import {
   PickupKind,
   PlayerState,
   ProjectileKind,
+  SpriteId,
   TextureId
 } from '../types';
 import { DIFFICULTY_PROFILES } from '../ui/saveSystem';
@@ -52,6 +53,12 @@ export interface EnemyAttackCallbacks {
     z: number,
     color: 'red' | 'violet' | 'green',
     count: number
+  ) => void;
+  onSpawnGibBurst?: (
+    x: number,
+    y: number,
+    z: number,
+    color: 'red' | 'violet' | 'green'
   ) => void;
   onDropPickup: (x: number, y: number, kind: PickupKind) => void;
 }
@@ -140,7 +147,8 @@ export class EnemyManager {
       isBoss: archetype === 'overlord',
       speedScale: 1,
       cooldownScale: 1,
-      windupScale: 1
+      windupScale: 1,
+      gibbed: false
     };
     this.enemies.push(entity);
     this.byId.set(id, entity);
@@ -175,6 +183,31 @@ export class EnemyManager {
     return this.baseEnemyTotal;
   }
 
+  /** Computes proximity to living heavy monsters & Overlord Malakor for flashlight flicker and heartbeat */
+  getHorrorProximity(px: number, py: number): {
+    nearestHeavyDist: number;
+    bossDist: number | null;
+  } {
+    let nearestHeavyDist = 999;
+    let bossDist: number | null = null;
+
+    for (let i = 0; i < this.enemies.length; i++) {
+      const e = this.enemies[i];
+      if (e.aiState === 'DEAD') continue;
+      if (
+        e.archetype === 'demon' ||
+        e.archetype === 'spectre' ||
+        e.archetype === 'hellknight' ||
+        e.isBoss
+      ) {
+        const d = Math.hypot(e.x - px, e.y - py);
+        if (d < nearestHeavyDist) nearestHeavyDist = d;
+        if (e.isBoss) bossDist = d;
+      }
+    }
+    return { nearestHeavyDist, bossDist };
+  }
+
   /** Wakes up IDLE enemies within hearing distance when player shoots or a barrel explodes */
   alertBySound(srcX: number, srcY: number, radius: number, world: World): void {
     const rSq = radius * radius;
@@ -207,7 +240,11 @@ export class EnemyManager {
     knockDirY: number,
     knockForce: number,
     attacker: 'player' | EnemyEntity | 'barrel',
-    callbacks: Pick<EnemyAttackCallbacks, 'onSpawnBloodBurst' | 'onDropPickup'>
+    callbacks: Pick<
+      EnemyAttackCallbacks,
+      'onSpawnBloodBurst' | 'onSpawnGibBurst' | 'onDropPickup'
+    >,
+    forceGib = false
   ): boolean {
     if (enemy.aiState === 'DEAD') return false;
 
@@ -265,29 +302,39 @@ export class EnemyManager {
     }
 
     if (enemy.hp <= 0) {
+      const overkill = enemy.hp <= -28;
       enemy.hp = 0;
       enemy.aiState = 'DEAD';
       enemy.stateTimer = 0;
       enemy.targetEnemyId = null;
+      enemy.gibbed =
+        !enemy.isBoss && (forceGib || attacker === 'barrel' || overkill);
       if (!enemy.summoned) {
         this.baseKilledCount++;
       }
 
-      callbacks.onSpawnBloodBurst(
-        enemy.x,
-        enemy.y,
-        0.42 + enemy.zOffset,
-        spec.bloodColor,
-        enemy.isBoss ? 44 : 24
-      );
+      if (enemy.gibbed && callbacks.onSpawnGibBurst) {
+        callbacks.onSpawnGibBurst(
+          enemy.x,
+          enemy.y,
+          0.42 + enemy.zOffset,
+          spec.bloodColor
+        );
+      } else {
+        callbacks.onSpawnBloodBurst(
+          enemy.x,
+          enemy.y,
+          0.42 + enemy.zOffset,
+          spec.bloodColor,
+          enemy.isBoss ? 52 : 30
+        );
+      }
 
       if (spec.dropsPickup) {
         callbacks.onDropPickup(enemy.x, enemy.y, spec.dropsPickup);
       }
-      this.sound?.playEnemyDeath(
-        enemy.archetype,
-        Math.hypot(enemy.x - this.listenerX, enemy.y - this.listenerY)
-      );
+      const deathDist = Math.hypot(enemy.x - this.listenerX, enemy.y - this.listenerY);
+      this.sound?.playEnemyDeath(enemy.archetype, deathDist, Boolean(enemy.gibbed));
       return true;
     }
 
@@ -491,6 +538,18 @@ export class EnemyManager {
           e.aiState = 'ATTACK';
           e.stateTimer = 0;
           e.attackDidFire = false;
+          // Terrifying pre-attack shriek/roar from heavy monsters & Malakor right before they strike!
+          if (
+            e.archetype === 'demon' ||
+            e.archetype === 'spectre' ||
+            e.archetype === 'hellknight' ||
+            e.isBoss
+          ) {
+            this.sound?.playEnemyPreAttackScream(
+              e.archetype,
+              Math.hypot(e.x - this.listenerX, e.y - this.listenerY)
+            );
+          }
           continue;
         } else {
           e.attackCooldown = 0.25;
@@ -600,12 +659,33 @@ export class EnemyManager {
       const tintMode =
         e.painFlashTimer > 0 && e.aiState !== 'DEAD' ? e.painTint : 'none';
 
+      // Persistent expanding blood pool underneath every slain enemy corpse
+      if (e.aiState === 'DEAD') {
+        const poolGrow = Math.min(1, 0.32 + e.stateTimer * 1.5);
+        const toCamX = this.listenerX - e.x;
+        const toCamY = this.listenerY - e.y;
+        const camD = Math.hypot(toCamX, toCamY) || 1;
+        // Nudge pool 0.025 units behind corpse relative to viewer so corpse always sorts in front
+        outBillboards.push({
+          x: e.x - (toCamX / camD) * 0.025,
+          y: e.y - (toCamY / camD) * 0.025,
+          zOffset: 0,
+          scale: poolGrow * (e.isBoss ? 1.55 : e.gibbed ? 1.08 : 0.88),
+          spriteId: SpriteId.GORE_BLOOD_POOL,
+          fullBright: false,
+          tintMode: 'none'
+        });
+      }
+
+      const useGibSprite = e.aiState === 'DEAD' && e.gibbed && !e.isBoss && e.stateTimer >= 0.08;
       outBillboards.push({
         x: e.x,
         y: e.y,
-        zOffset: e.zOffset,
-        scale: spec.scale,
-        spriteId: getEnemySpriteId(e.archetype, anim),
+        zOffset: useGibSprite ? 0 : e.zOffset,
+        scale: useGibSprite ? spec.scale * 0.88 : spec.scale,
+        spriteId: useGibSprite
+          ? SpriteId.GORE_GIB_PILE
+          : getEnemySpriteId(e.archetype, anim),
         fullBright,
         tintMode
       });

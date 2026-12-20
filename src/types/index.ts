@@ -40,10 +40,23 @@ export enum TextureId {
   SECRET_LAB = 27,
   SECRET_ROCK = 28,
   SECRET_BRICK = 29,
-  SECRET_OBSIDIAN = 30
+  SECRET_OBSIDIAN = 30,
+  // Horror Overhaul: Bloody walls, claw gouges, blood-written warnings & blood-stained floors
+  TECH_WALL_BLOOD = 31,
+  TECH_WALL_CLAWS = 32,
+  WALL_BLOOD_WARNING = 33,
+  LAB_WALL_BLOOD = 34,
+  LAB_WALL_CLAWS = 35,
+  FLOOR_METAL_BLOOD = 36
 }
 
-export const MAX_TEXTURE_ID = 30;
+export const MAX_TEXTURE_ID = 36;
+
+export const enum LightFxKind {
+  NORMAL = 0,
+  FLICKER = 1,
+  EMERGENCY_RED = 2
+}
 
 /**
  * 2.5D World Sprite IDs:
@@ -80,8 +93,17 @@ export enum SpriteId {
   KEY_YELLOW = 24,
   KEY_RED = 25,
   PROJ_BOSS_ORB = 26,
-  ENEMY_SPRITE_BASE = 27
+  ENEMY_SPRITE_BASE = 27,
+  // Horror Overhaul: Fallen Marine comrades, flickering visors, scattered gear, blood pools & gibs (27 + 6*9 = 81..)
+  MARINE_CORPSE_SLUMPED = 81,
+  MARINE_CORPSE_FALLEN_0 = 82,
+  MARINE_CORPSE_FALLEN_1 = 83,
+  MARINE_GEAR_SCATTER = 84,
+  GORE_BLOOD_POOL = 85,
+  GORE_GIB_PILE = 86
 }
+
+export const TOTAL_SPRITE_COUNT = 87;
 
 export const enum EnemyAnimOffset {
   IDLE = 0,
@@ -160,6 +182,8 @@ export interface EnemyEntity {
   speedScale: number;
   cooldownScale: number;
   windupScale: number;
+  /** True when obliterated into organic chunks by close shotgun, chainsaw, barrel or BFG-X */
+  gibbed?: boolean;
 }
 
 export enum WeaponId {
@@ -309,6 +333,28 @@ export interface MapBarrelSpawn {
   y: number;
 }
 
+export type HorrorPropKind =
+  | 'marine_slumped'
+  | 'marine_flicker'
+  | 'marine_gear'
+  | 'blood_pool'
+  | 'gib_pile';
+
+export interface MapPropSpawn {
+  x: number;
+  y: number;
+  kind: HorrorPropKind;
+}
+
+export interface VisorBloodDrop {
+  xPct: number;
+  yPct: number;
+  sizePx: number;
+  dripPx: number;
+  alpha: number;
+  decay: number;
+}
+
 export interface PickupEntity {
   id: number;
   x: number;
@@ -407,6 +453,8 @@ export interface ScreenFxState {
   hitmarkerTimer: number;
   weaponGrinTimer: number;
   ouchTimer: number;
+  flashlightPower: number;
+  visorDrops: VisorBloodDrop[];
 }
 
 export interface TerminalLog {
@@ -440,6 +488,10 @@ export interface LevelMap {
   skyTheme: SkyTheme;
   /** Door kind code per cell (see DOOR_CODE) */
   doorKindGrid: Uint8Array;
+  /** Per-cell damaged lighting FX (0 = normal, 1 = broken fluorescent flicker, 2 = red emergency alarm) */
+  lightFxGrid: Uint8Array;
+  /** Static horror storytelling props (fallen Marine comrades, flickering visors, blood pools) */
+  props: MapPropSpawn[];
   /** Story logs keyed by terminal cell index */
   terminalLogs: Map<number, TerminalLog>;
   zones: LevelZone[];

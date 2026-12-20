@@ -7,47 +7,43 @@ function midiToFreq(midi: number): number {
 }
 
 // ============================================================================
-// 64-STEP PROCEDURAL SYNTH-METAL / INDUSTRIAL SEQUENCES (0 = rest, MIDI note)
+// 64-STEP PROCEDURAL SCI-FI HORROR / DARK INDUSTRIAL SEQUENCES (0 = rest, MIDI)
 // ============================================================================
 
-// Theme 1: 'menu' — Dark Phobos Orbital Industrial (94 BPM, E Phrygian)
-const MENU_BASS: readonly number[] = [
-  28, 0, 28, 0, 28, 0, 29, 0, 28, 0, 28, 0, 31, 0, 29, 0,
-  28, 0, 28, 0, 28, 0, 29, 0, 34, 0, 33, 0, 31, 0, 29, 0,
-  28, 0, 28, 0, 28, 0, 29, 0, 28, 0, 28, 0, 31, 0, 29, 0,
-  26, 0, 26, 0, 28, 0, 29, 0, 31, 0, 29, 0, 28, 0, 27, 0
+// Theme 1: 'menu' — "DEAD ORBIT: STICKNEY" (56 BPM Sub-Bass Drone & Metallic Tritones)
+const MENU_DRONE: readonly number[] = [
+  24, 0, 0, 0, 0, 0, 0, 0, 25, 0, 0, 0, 0, 0, 0, 0,
+  24, 0, 0, 0, 0, 0, 0, 0, 30, 0, 0, 0, 25, 0, 0, 0,
+  24, 0, 0, 0, 0, 0, 0, 0, 25, 0, 0, 0, 0, 0, 0, 0,
+  22, 0, 0, 0, 0, 0, 0, 0, 23, 0, 0, 0, 0, 0, 0, 0
 ];
-const MENU_ARP: readonly number[] = [
-  52, 0, 55, 0, 59, 0, 60, 0, 59, 0, 55, 0, 53, 0, 52, 0,
-  52, 0, 55, 0, 62, 0, 60, 0, 58, 0, 57, 0, 55, 0, 53, 0,
-  52, 0, 55, 0, 59, 0, 64, 0, 60, 0, 59, 0, 55, 0, 53, 0,
-  50, 0, 53, 0, 57, 0, 58, 0, 55, 0, 53, 0, 52, 0, 51, 0
-];
-
-// Theme 2: 'combat' — Retro Thrash Synth-Metal Riff (140 BPM, E Phrygian / Blues Tritone)
-const COMBAT_RIFF: readonly number[] = [
-  // Bar 1: Classic driving E pedal + descending tritone hook
-  28, 28, 40, 28, 28, 39, 28, 28, 38, 28, 28, 37, 28, 28, 34, 35,
-  // Bar 2: Variation resolving on F5 power stab
-  28, 28, 40, 28, 28, 39, 28, 28, 36, 28, 35, 28, 29, 29, 31, 29,
-  // Bar 3: Repeat aggressive pedal hook
-  28, 28, 40, 28, 28, 39, 28, 28, 38, 28, 28, 37, 28, 28, 34, 35,
-  // Bar 4: Chromatic climb turnaround
-  31, 31, 34, 31, 33, 33, 36, 33, 34, 34, 33, 33, 31, 31, 29, 29
-];
-const COMBAT_LEAD: readonly number[] = [
-  0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
-  0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
-  64, 0, 64, 63, 0, 62, 0, 61, 0, 58, 59, 0, 55, 0, 52, 0,
-  67, 0, 66, 0, 64, 0, 62, 0, 61, 0, 59, 0, 58, 0, 53, 0
+const MENU_CHIME: readonly number[] = [
+  0, 0, 0, 0, 66, 0, 0, 0, 0, 0, 60, 0, 0, 0, 61, 0,
+  0, 0, 0, 0, 0, 0, 67, 0, 0, 0, 0, 0, 66, 0, 0, 0,
+  0, 0, 60, 0, 0, 0, 0, 0, 66, 0, 0, 0, 0, 0, 63, 0,
+  0, 0, 0, 0, 58, 0, 0, 0, 0, 0, 59, 0, 0, 0, 0, 0
 ];
 
-// Theme 3: 'boss' — Overlord Malakor Abyssal Industrial Metal (164 BPM, Low D Diminished)
+// Theme 2: 'combat' — "SUB-LEVEL CONTAGION" (64 BPM Oppressive Horror Drones & Echoes)
+const HORROR_SUB_DRONE: readonly number[] = [
+  28, 0, 0, 0, 0, 0, 28, 0, 0, 0, 29, 0, 0, 0, 0, 0,
+  28, 0, 0, 0, 0, 0, 22, 0, 0, 0, 0, 0, 23, 0, 0, 0,
+  28, 0, 0, 0, 0, 0, 28, 0, 0, 0, 34, 0, 0, 0, 29, 0,
+  26, 0, 0, 0, 0, 0, 25, 0, 0, 0, 0, 0, 22, 0, 0, 0
+];
+const HORROR_DISSONANCE: readonly number[] = [
+  0, 0, 0, 0, 0, 0, 64, 0, 0, 0, 0, 0, 0, 0, 65, 0,
+  0, 0, 0, 0, 58, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+  0, 0, 0, 0, 0, 0, 70, 0, 0, 0, 64, 0, 0, 0, 0, 0,
+  0, 0, 61, 0, 0, 0, 0, 0, 0, 0, 58, 0, 0, 0, 0, 0
+];
+
+// Theme 3: 'boss' — "MALAKOR'S ABYSS" (136 BPM Oppressive Ritual Industrial Horror)
 const BOSS_RIFF: readonly number[] = [
-  26, 26, 27, 26, 26, 32, 26, 26, 33, 26, 32, 26, 27, 26, 29, 27,
-  26, 26, 27, 26, 26, 35, 26, 26, 33, 26, 32, 26, 30, 30, 27, 27,
-  26, 26, 38, 26, 39, 26, 38, 26, 35, 26, 33, 26, 32, 26, 27, 26,
-  29, 29, 32, 29, 30, 30, 33, 30, 32, 32, 35, 32, 33, 32, 30, 27
+  26, 0, 26, 27, 26, 0, 32, 0, 26, 0, 33, 0, 32, 0, 27, 0,
+  26, 0, 26, 27, 26, 0, 35, 0, 33, 0, 32, 0, 30, 0, 27, 0,
+  26, 26, 38, 0, 39, 0, 38, 0, 35, 0, 33, 0, 32, 0, 27, 26,
+  29, 0, 32, 0, 30, 0, 33, 0, 32, 0, 35, 0, 33, 32, 30, 27
 ];
 const BOSS_CHOIR: readonly number[] = [
   62, 0, 0, 0, 63, 0, 0, 0, 68, 0, 0, 0, 69, 0, 68, 0,
@@ -84,6 +80,10 @@ export class ProceduralSoundEngine {
 
   // Per-SFX rate limiting timestamps (performance.now() ms) to prevent voice saturation
   private readonly lastSfxMs = new Map<string, number>();
+
+  // Horror tension state: accelerated low-HP/boss heartbeat & random distant station dread
+  private heartbeatTimer = 0.6;
+  private ambientDreadTimer = 4.5;
 
   private unlocked = false;
 
@@ -835,6 +835,16 @@ export class ProceduralSoundEngine {
       this.playBossRoar(1);
       return;
     }
+    // Heavy monsters unleash terrifying FM-modulated shrieks/roars from the dark when they spot you!
+    if (
+      archetype === 'demon' ||
+      archetype === 'spectre' ||
+      archetype === 'hellknight'
+    ) {
+      this.playHorrorMonsterScream(archetype, dist, true);
+      return;
+    }
+
     if (!this.canPlayThrottled(`alert_${archetype}`, 160)) return;
     const att = this.spatialGain(dist, 24);
     if (att <= 0.03) return;
@@ -845,26 +855,155 @@ export class ProceduralSoundEngine {
 
     switch (archetype) {
       case 'trooper':
-        this.quickTone(ctx, out, 'square', 220, 155, t, 0.11, 0.18 * att);
-        this.quickTone(ctx, out, 'square', 185, 130, t + 0.11, 0.12, 0.18 * att);
+        this.quickTone(ctx, out, 'sawtooth', 195, 118, t, 0.13, 0.18 * att);
+        this.quickTone(ctx, out, 'square', 158, 92, t + 0.12, 0.15, 0.18 * att);
         break;
       case 'imp':
         if (this.whiteNoiseBuf) {
-          this.burstNoise(ctx, out, this.whiteNoiseBuf, t, 0.22, 1650, 'bandpass', 0.24 * att, 2.5);
+          this.burstNoise(ctx, out, this.whiteNoiseBuf, t, 0.28, 1750, 'bandpass', 0.26 * att, 2.8);
         }
-        this.quickTone(ctx, out, 'sawtooth', 340, 210, t, 0.2, 0.16 * att);
+        this.quickTone(ctx, out, 'sawtooth', 410, 165, t, 0.26, 0.18 * att);
         break;
-      case 'demon':
-        this.quickTone(ctx, out, 'sawtooth', 135, 74, t, 0.26, 0.28 * att);
-        break;
-      case 'spectre':
-        this.quickTone(ctx, out, 'sine', 290, 440, t, 0.15, 0.2 * att);
-        this.quickTone(ctx, out, 'triangle', 440, 195, t + 0.13, 0.2, 0.22 * att);
-        break;
-      case 'hellknight':
-        this.quickTone(ctx, out, 'sawtooth', 98, 56, t, 0.34, 0.32 * att);
-        this.quickTone(ctx, out, 'sawtooth', 146, 82, t + 0.03, 0.32, 0.22 * att);
-        break;
+    }
+  }
+
+  /** Terrifying FM-modulated shriek / roar emitted right before heavy monsters or Malakor strike */
+  playEnemyPreAttackScream(archetype: EnemyArchetype, dist: number): void {
+    if (archetype === 'overlord') {
+      if (!this.canPlayThrottled('pre_overlord', 450)) return;
+      this.playHorrorMonsterScream('overlord', dist, false);
+      return;
+    }
+    if (
+      archetype === 'demon' ||
+      archetype === 'spectre' ||
+      archetype === 'hellknight'
+    ) {
+      this.playHorrorMonsterScream(archetype, dist, false);
+    }
+  }
+
+  private playHorrorMonsterScream(
+    archetype: 'demon' | 'spectre' | 'hellknight' | 'overlord',
+    dist: number,
+    isDetection: boolean
+  ): void {
+    const key = `${isDetection ? 'det' : 'pre'}_${archetype}`;
+    if (!this.canPlayThrottled(key, isDetection ? 240 : 280)) return;
+    const att = this.spatialGain(dist, 28);
+    if (att <= 0.025) return;
+    const g = this.getReadySfxGraph();
+    if (!g) return;
+    const { ctx, out } = g;
+    const t = ctx.currentTime;
+
+    const dur =
+      archetype === 'overlord'
+        ? 0.72
+        : archetype === 'hellknight'
+          ? 0.56
+          : archetype === 'spectre'
+            ? 0.48
+            : 0.4;
+
+    // FM Carrier + Dissonant Modulator + Waveshaper Distortion + Formant Filter Sweep
+    const carrier = ctx.createOscillator();
+    const subCarrier = ctx.createOscillator();
+    const mod = ctx.createOscillator();
+    const modGain = ctx.createGain();
+
+    if (archetype === 'spectre') {
+      // Piercing high-pitched banshee FM shriek from the dark
+      carrier.type = 'sawtooth';
+      subCarrier.type = 'triangle';
+      carrier.frequency.setValueAtTime(isDetection ? 620 : 760, t);
+      carrier.frequency.exponentialRampToValueAtTime(isDetection ? 1380 : 1540, t + dur * 0.36);
+      carrier.frequency.exponentialRampToValueAtTime(340, t + dur);
+      subCarrier.frequency.setValueAtTime(430, t);
+      subCarrier.frequency.exponentialRampToValueAtTime(190, t + dur);
+
+      mod.type = 'sawtooth';
+      mod.frequency.setValueAtTime(64, t);
+      modGain.gain.setValueAtTime(240, t);
+    } else if (archetype === 'hellknight' || archetype === 'overlord') {
+      // Bone-rattling sub-harmonic abyssal demonic roar
+      const base = archetype === 'overlord' ? 58 : 76;
+      carrier.type = 'sawtooth';
+      subCarrier.type = 'sawtooth';
+      carrier.frequency.setValueAtTime(base * 1.35, t);
+      carrier.frequency.exponentialRampToValueAtTime(base * 0.68, t + dur);
+      subCarrier.frequency.setValueAtTime(base * 1.92, t); // Tritone harmonic
+      subCarrier.frequency.exponentialRampToValueAtTime(base * 0.95, t + dur);
+
+      mod.type = 'square';
+      mod.frequency.setValueAtTime(33, t);
+      modGain.gain.setValueAtTime(88, t);
+    } else {
+      // Bestia Demoníaca: rabid guttural FM snarl-charge
+      carrier.type = 'sawtooth';
+      subCarrier.type = 'square';
+      carrier.frequency.setValueAtTime(isDetection ? 168 : 196, t);
+      carrier.frequency.exponentialRampToValueAtTime(64, t + dur);
+      subCarrier.frequency.setValueAtTime(112, t);
+      subCarrier.frequency.exponentialRampToValueAtTime(46, t + dur);
+
+      mod.type = 'sawtooth';
+      mod.frequency.setValueAtTime(46, t);
+      modGain.gain.setValueAtTime(115, t);
+    }
+
+    mod.connect(modGain);
+    modGain.connect(carrier.frequency);
+
+    const shaper = ctx.createWaveShaper();
+    shaper.curve = this.hardDriveCurve;
+
+    const filter = ctx.createBiquadFilter();
+    filter.type = archetype === 'spectre' ? 'bandpass' : 'lowpass';
+    filter.frequency.setValueAtTime(archetype === 'spectre' ? 1100 : 340, t);
+    filter.frequency.exponentialRampToValueAtTime(
+      archetype === 'spectre' ? 2450 : 1450,
+      t + dur * 0.35
+    );
+    filter.frequency.exponentialRampToValueAtTime(
+      archetype === 'spectre' ? 780 : 240,
+      t + dur
+    );
+    filter.Q.value = archetype === 'spectre' ? 3.2 : 2.8;
+
+    const env = ctx.createGain();
+    const peak = (archetype === 'overlord' ? 0.46 : 0.38) * att;
+    env.gain.setValueAtTime(0.001, t);
+    env.gain.linearRampToValueAtTime(peak, t + 0.035);
+    env.gain.exponentialRampToValueAtTime(0.001, t + dur);
+
+    carrier.connect(shaper);
+    subCarrier.connect(shaper);
+    shaper.connect(filter);
+    filter.connect(env);
+    env.connect(out);
+
+    mod.start(t);
+    carrier.start(t);
+    subCarrier.start(t);
+    mod.stop(t + dur + 0.02);
+    carrier.stop(t + dur + 0.02);
+    subCarrier.stop(t + dur + 0.02);
+
+    // Filtered breath/screech noise layer
+    if (this.whiteNoiseBuf) {
+      this.burstNoise(
+        ctx,
+        out,
+        this.whiteNoiseBuf,
+        t,
+        dur * 0.85,
+        archetype === 'spectre' ? 2200 : 950,
+        'bandpass',
+        0.24 * att,
+        2.4,
+        true
+      );
     }
   }
 
@@ -937,8 +1076,8 @@ export class ProceduralSoundEngine {
     this.quickTone(ctx, out, 'sawtooth', basePitch * 1.25, basePitch * 0.72, t, 0.12, 0.22 * att);
   }
 
-  playEnemyDeath(archetype: EnemyArchetype, dist: number): void {
-    if (!this.canPlayThrottled('enemy_death', 55)) return;
+  playEnemyDeath(archetype: EnemyArchetype, dist: number, isGibbed = false): void {
+    if (!this.canPlayThrottled('enemy_death', 50)) return;
     const att = this.spatialGain(dist, 26);
     if (att <= 0.03) return;
     const g = this.getReadySfxGraph();
@@ -955,9 +1094,111 @@ export class ProceduralSoundEngine {
             ? 168
             : 235;
 
-    this.quickTone(ctx, out, 'sawtooth', startHz, 42, t, 0.32, 0.3 * att);
+    this.quickTone(ctx, out, 'sawtooth', startHz, 36, t, 0.36, 0.32 * att);
     if (this.brownNoiseBuf) {
-      this.burstNoise(ctx, out, this.brownNoiseBuf, t, 0.22, 680, 'lowpass', 0.3 * att);
+      this.burstNoise(ctx, out, this.brownNoiseBuf, t, 0.26, 680, 'lowpass', 0.32 * att, 1.0, true);
+    }
+    if (isGibbed && this.whiteNoiseBuf) {
+      // Wet visceral organic splatter crunch on gib kills
+      this.burstNoise(ctx, out, this.whiteNoiseBuf, t, 0.14, 1450, 'bandpass', 0.38 * att, 1.8, true);
+      this.burstNoise(ctx, out, this.whiteNoiseBuf, t + 0.06, 0.16, 920, 'bandpass', 0.32 * att, 2.2);
+    }
+  }
+
+  // ===========================================================================
+  // DYNAMIC HORROR TENSION: ACCELERATED HEARTBEAT & RANDOM STATION DREAD
+  // ===========================================================================
+
+  updateHorrorTension(
+    dt: number,
+    playerHealth: number,
+    isDead: boolean,
+    nearestHeavyDist: number,
+    bossDist: number | null,
+    allowLowHpHeartbeat = true
+  ): void {
+    if (isDead) return;
+
+    // 1. Accelerated visceral heartbeat when health is low (<38%) or Overlord Malakor is close
+    const hpStress =
+      allowLowHpHeartbeat && playerHealth < 38 ? (38 - playerHealth) / 38 : 0;
+    const bossStress =
+      bossDist !== null && bossDist < 18 ? (1 - bossDist / 18) * 0.85 : 0;
+    const heartStress = Math.max(hpStress, bossStress);
+
+    if (heartStress > 0.04) {
+      this.heartbeatTimer -= dt;
+      if (this.heartbeatTimer <= 0) {
+        // Accelerates from ~66 BPM (0.9s) up to frantic ~158 BPM (0.38s) near death
+        this.heartbeatTimer = Math.max(0.38, 0.92 - heartStress * 0.54);
+        this.playHeartbeatPulse(heartStress);
+      }
+    } else {
+      this.heartbeatTimer = 0.25;
+    }
+
+    // 2. Random ambient dread sounds (distant metallic bangs, distorted breathing, hull creaks)
+    const dreadRate = nearestHeavyDist < 14 ? 1.35 : 1.0;
+    this.ambientDreadTimer -= dt * dreadRate;
+    if (this.ambientDreadTimer <= 0) {
+      this.ambientDreadTimer = 5.5 + Math.random() * 6.5;
+      this.playRandomAmbientDread();
+    }
+  }
+
+  private playHeartbeatPulse(stress: number): void {
+    const g = this.getReadySfxGraph();
+    if (!g) return;
+    const { ctx, out } = g;
+    const t = ctx.currentTime;
+    const gain = 0.16 + stress * 0.28;
+
+    // "LUB" (primary systolic thump) + "DUB" (+118ms diastolic valve thump)
+    this.quickTone(ctx, out, 'sine', 64, 28, t, 0.11, gain);
+    this.quickTone(ctx, out, 'triangle', 52, 24, t + 0.118, 0.13, gain * 0.82);
+  }
+
+  private playRandomAmbientDread(): void {
+    const g = this.getReadySfxGraph();
+    if (!g) return;
+    const { ctx, out } = g;
+    const t = ctx.currentTime;
+    const roll = Math.floor(Math.random() * 3);
+
+    if (roll === 0) {
+      // Distant metallic hull impact with 3 cavernous industrial echo taps
+      const base = 145 + Math.random() * 75;
+      for (let tap = 0; tap < 3; tap++) {
+        const dtTap = tap * 0.21;
+        const decay = Math.pow(0.46, tap);
+        this.synthMetallicClang(ctx, out, base, t + dtTap, 0.34, 0.15 * decay);
+      }
+    } else if (roll === 1 && this.whiteNoiseBuf) {
+      // Distorted haunted breathing / vent whisper in the dark
+      const src = ctx.createBufferSource();
+      src.buffer = this.whiteNoiseBuf;
+      const bp = ctx.createBiquadFilter();
+      bp.type = 'bandpass';
+      bp.frequency.setValueAtTime(480, t);
+      bp.frequency.linearRampToValueAtTime(920, t + 0.38);
+      bp.frequency.exponentialRampToValueAtTime(340, t + 0.95);
+      bp.Q.value = 5.5;
+
+      const env = ctx.createGain();
+      env.gain.setValueAtTime(0.001, t);
+      env.gain.linearRampToValueAtTime(0.11, t + 0.32);
+      env.gain.exponentialRampToValueAtTime(0.001, t + 1.0);
+
+      src.connect(bp);
+      bp.connect(env);
+      env.connect(out);
+      src.start(t, 0, 1.05);
+      src.stop(t + 1.08);
+    } else {
+      // Stressed steel bulkhead groan / station hull creak
+      const startF = 62 + Math.random() * 28;
+      this.quickTone(ctx, out, 'sawtooth', startF, startF * 0.76, t, 0.85, 0.09);
+      this.quickTone(ctx, out, 'sine', startF * 0.5, startF * 0.42, t, 0.9, 0.14);
     }
   }
 
@@ -1146,7 +1387,7 @@ export class ProceduralSoundEngine {
     }
 
     const bpm =
-      this.currentTheme === 'boss' ? 164 : this.currentTheme === 'combat' ? 140 : 94;
+      this.currentTheme === 'boss' ? 136 : this.currentTheme === 'combat' ? 64 : 56;
     const stepDur = 60 / bpm / 4; // 16th-note resolution
 
     // Prevent catch-up burst if tab was frozen
@@ -1182,70 +1423,60 @@ export class ProceduralSoundEngine {
     const stepInBar = step & 15;
 
     if (theme === 'menu') {
-      const bassNote = MENU_BASS[step];
-      if (bassNote > 0) {
-        this.synthBassVoice(ctx, bus, midiToFreq(bassNote), t, stepDur * 1.9, 0.34, false);
+      const droneNote = MENU_DRONE[step];
+      if (droneNote > 0) {
+        this.synthSubDroneVoice(ctx, bus, midiToFreq(droneNote), t, stepDur * 7.8, 0.38);
       }
-      const arpNote = MENU_ARP[step];
-      if (arpNote > 0) {
-        this.synthLeadVoice(ctx, bus, midiToFreq(arpNote), t, stepDur * 1.6, 0.12, 'triangle');
+      const chimeNote = MENU_CHIME[step];
+      if (chimeNote > 0) {
+        this.synthDissonantEchoBell(ctx, bus, midiToFreq(chimeNote), t, stepDur * 3.2, 0.11);
       }
-      // Slow industrial percussion
-      if (stepInBar === 0 || stepInBar === 10) {
-        this.synthKick(ctx, bus, t, 0.36);
+      if (stepInBar === 0) {
+        this.synthKick(ctx, bus, t, 0.28);
       }
-      if (stepInBar === 8) {
-        this.synthIndustrialSnare(ctx, bus, t, 0.22);
-      }
-      if ((stepInBar & 3) === 2) {
-        this.synthHiHat(ctx, bus, t, 0.05);
+      if (step === 24 || step === 56) {
+        this.synthMetallicClang(ctx, bus, 168, t, 0.42, 0.12);
       }
       return;
     }
 
     if (theme === 'combat') {
-      const riffNote = COMBAT_RIFF[step];
-      if (riffNote > 0) {
-        const accent = riffNote >= 34 ? 0.34 : 0.26;
-        this.synthBassVoice(ctx, bus, midiToFreq(riffNote), t, stepDur * 0.88, accent, true);
+      const subNote = HORROR_SUB_DRONE[step];
+      if (subNote > 0) {
+        this.synthSubDroneVoice(ctx, bus, midiToFreq(subNote), t, stepDur * 5.8, 0.36);
       }
-      const leadNote = COMBAT_LEAD[step];
-      if (leadNote > 0) {
-        this.synthLeadVoice(ctx, bus, midiToFreq(leadNote), t, stepDur * 1.75, 0.14, 'sawtooth');
+      const dissNote = HORROR_DISSONANCE[step];
+      if (dissNote > 0) {
+        this.synthDissonantEchoBell(ctx, bus, midiToFreq(dissNote), t, stepDur * 3.5, 0.1);
       }
 
-      // Driving thrash beat
-      if (stepInBar === 0 || stepInBar === 6 || stepInBar === 8 || stepInBar === 11) {
-        this.synthKick(ctx, bus, t, 0.42);
+      // Sparse cavernous industrial echoes & slow dread pulse
+      if (stepInBar === 0) {
+        this.synthKick(ctx, bus, t, 0.26);
       }
-      if (stepInBar === 4 || stepInBar === 12) {
-        this.synthIndustrialSnare(ctx, bus, t, 0.3);
-      }
-      if ((stepInBar & 1) === 0) {
-        this.synthHiHat(ctx, bus, t, stepInBar % 4 === 0 ? 0.085 : 0.05);
+      if (stepInBar === 10 && (step & 16) !== 0) {
+        this.synthMetallicClang(ctx, bus, 132 + (step & 7) * 14, t, 0.38, 0.11);
       }
       return;
     }
 
-    // Theme === 'boss': Overlord Malakor Abyssal Industrial Metal
+    // Theme === 'boss': Overlord Malakor Abyssal Ritual Industrial Horror
     const bossNote = BOSS_RIFF[step];
     if (bossNote > 0) {
-      const accent = bossNote >= 30 ? 0.38 : 0.3;
-      this.synthBassVoice(ctx, bus, midiToFreq(bossNote), t, stepDur * 0.9, accent, true);
+      const accent = bossNote >= 30 ? 0.36 : 0.28;
+      this.synthBassVoice(ctx, bus, midiToFreq(bossNote), t, stepDur * 1.45, accent, true);
     }
     const choirNote = BOSS_CHOIR[step];
     if (choirNote > 0) {
-      this.synthLeadVoice(ctx, bus, midiToFreq(choirNote), t, stepDur * 2.1, 0.16, 'sawtooth');
+      this.synthDissonantEchoBell(ctx, bus, midiToFreq(choirNote), t, stepDur * 2.4, 0.14);
     }
 
-    // Relentless double-kick assault
-    if ((stepInBar & 1) === 0 || stepInBar === 15) {
-      this.synthKick(ctx, bus, t, (stepInBar & 3) === 0 ? 0.46 : 0.33);
+    if (stepInBar === 0 || stepInBar === 4 || stepInBar === 8 || stepInBar === 12 || stepInBar === 14) {
+      this.synthKick(ctx, bus, t, (stepInBar & 3) === 0 ? 0.44 : 0.3);
     }
     if (stepInBar === 4 || stepInBar === 12) {
-      this.synthIndustrialSnare(ctx, bus, t, 0.34);
+      this.synthMetallicClang(ctx, bus, 210, t, 0.24, 0.24);
     }
-    this.synthHiHat(ctx, bus, t, (stepInBar & 1) === 0 ? 0.08 : 0.04);
   }
 
   // ===========================================================================
@@ -1300,69 +1531,144 @@ export class ProceduralSoundEngine {
     sub.stop(t + dur + 0.015);
   }
 
-  private synthLeadVoice(
+  private synthSubDroneVoice(
     ctx: AudioContext,
     bus: GainNode,
     freq: number,
     t: number,
     dur: number,
-    peak: number,
-    type: OscillatorType
+    peak: number
   ): void {
-    const osc1 = ctx.createOscillator();
-    const osc2 = ctx.createOscillator();
-    osc1.type = type;
-    osc2.type = type;
-    osc1.frequency.setValueAtTime(freq, t);
-    osc2.frequency.setValueAtTime(freq * 1.006, t);
+    const sub = ctx.createOscillator();
+    const saw1 = ctx.createOscillator();
+    const saw2 = ctx.createOscillator();
+    sub.type = 'sine';
+    saw1.type = 'sawtooth';
+    saw2.type = 'sawtooth';
+
+    sub.frequency.setValueAtTime(freq * 0.5, t);
+    saw1.frequency.setValueAtTime(freq, t);
+    saw2.frequency.setValueAtTime(freq * 1.014, t);
 
     const filter = ctx.createBiquadFilter();
     filter.type = 'lowpass';
-    filter.frequency.setValueAtTime(2400, t);
-    filter.frequency.exponentialRampToValueAtTime(750, t + dur);
+    filter.frequency.setValueAtTime(140, t);
+    filter.frequency.linearRampToValueAtTime(260, t + dur * 0.45);
+    filter.frequency.exponentialRampToValueAtTime(95, t + dur);
+    filter.Q.value = 3.2;
 
     const env = ctx.createGain();
     env.gain.setValueAtTime(0.001, t);
-    env.gain.linearRampToValueAtTime(peak, t + 0.01);
+    env.gain.linearRampToValueAtTime(peak, t + dur * 0.25);
     env.gain.exponentialRampToValueAtTime(0.001, t + dur);
 
-    osc1.connect(filter);
-    osc2.connect(filter);
+    sub.connect(filter);
+    saw1.connect(filter);
+    saw2.connect(filter);
     filter.connect(env);
     env.connect(bus);
 
-    osc1.start(t);
-    osc2.start(t);
-    osc1.stop(t + dur + 0.02);
-    osc2.stop(t + dur + 0.02);
+    sub.start(t);
+    saw1.start(t);
+    saw2.start(t);
+    sub.stop(t + dur + 0.03);
+    saw1.stop(t + dur + 0.03);
+    saw2.stop(t + dur + 0.03);
+  }
+
+  private synthDissonantEchoBell(
+    ctx: AudioContext,
+    bus: GainNode,
+    freq: number,
+    t: number,
+    dur: number,
+    peak: number
+  ): void {
+    for (let tap = 0; tap < 2; tap++) {
+      const start = t + tap * 0.26;
+      const amp = peak * (tap === 0 ? 1 : 0.42);
+
+      const car = ctx.createOscillator();
+      const mod = ctx.createOscillator();
+      const modG = ctx.createGain();
+      car.type = 'sine';
+      mod.type = 'triangle';
+      car.frequency.setValueAtTime(freq, start);
+      mod.frequency.setValueAtTime(freq * 1.414, start);
+      modG.gain.setValueAtTime(freq * 0.55, start);
+      modG.gain.exponentialRampToValueAtTime(2, start + dur);
+
+      const env = ctx.createGain();
+      env.gain.setValueAtTime(0.001, start);
+      env.gain.linearRampToValueAtTime(amp, start + 0.03);
+      env.gain.exponentialRampToValueAtTime(0.0008, start + dur);
+
+      mod.connect(modG);
+      modG.connect(car.frequency);
+      car.connect(env);
+      env.connect(bus);
+
+      mod.start(start);
+      car.start(start);
+      mod.stop(start + dur + 0.02);
+      car.stop(start + dur + 0.02);
+    }
+  }
+
+  private synthMetallicClang(
+    ctx: AudioContext,
+    bus: GainNode,
+    freq: number,
+    t: number,
+    dur: number,
+    peak: number
+  ): void {
+    const car = ctx.createOscillator();
+    const mod = ctx.createOscillator();
+    const modG = ctx.createGain();
+    car.type = 'square';
+    mod.type = 'sawtooth';
+    car.frequency.setValueAtTime(freq, t);
+    car.frequency.exponentialRampToValueAtTime(freq * 0.78, t + dur);
+    mod.frequency.setValueAtTime(freq * 2.37, t);
+    modG.gain.setValueAtTime(freq * 1.9, t);
+
+    const bp = ctx.createBiquadFilter();
+    bp.type = 'bandpass';
+    bp.frequency.setValueAtTime(freq * 3.1, t);
+    bp.Q.value = 3.8;
+
+    const env = ctx.createGain();
+    env.gain.setValueAtTime(0.001, t);
+    env.gain.linearRampToValueAtTime(peak, t + 0.004);
+    env.gain.exponentialRampToValueAtTime(0.0008, t + dur);
+
+    mod.connect(modG);
+    modG.connect(car.frequency);
+    car.connect(bp);
+    bp.connect(env);
+    env.connect(bus);
+
+    mod.start(t);
+    car.start(t);
+    mod.stop(t + dur + 0.02);
+    car.stop(t + dur + 0.02);
   }
 
   private synthKick(ctx: AudioContext, bus: GainNode, t: number, peak: number): void {
     const osc = ctx.createOscillator();
     osc.type = 'sine';
-    osc.frequency.setValueAtTime(138, t);
-    osc.frequency.exponentialRampToValueAtTime(36, t + 0.11);
+    osc.frequency.setValueAtTime(118, t);
+    osc.frequency.exponentialRampToValueAtTime(30, t + 0.14);
 
     const env = ctx.createGain();
     env.gain.setValueAtTime(peak, t);
-    env.gain.exponentialRampToValueAtTime(0.001, t + 0.12);
+    env.gain.exponentialRampToValueAtTime(0.001, t + 0.15);
 
     osc.connect(env);
     env.connect(bus);
     osc.start(t);
-    osc.stop(t + 0.13);
-  }
-
-  private synthIndustrialSnare(ctx: AudioContext, bus: GainNode, t: number, peak: number): void {
-    this.quickTone(ctx, bus, 'triangle', 195, 92, t, 0.08, peak * 0.7);
-    if (this.whiteNoiseBuf) {
-      this.burstNoise(ctx, bus, this.whiteNoiseBuf, t, 0.13, 1850, 'bandpass', peak, 1.1);
-    }
-  }
-
-  private synthHiHat(ctx: AudioContext, bus: GainNode, t: number, peak: number): void {
-    if (!this.whiteNoiseBuf) return;
-    this.burstNoise(ctx, bus, this.whiteNoiseBuf, t, 0.038, 6800, 'highpass', peak, 0.8);
+    osc.stop(t + 0.16);
   }
 
   private quickTone(

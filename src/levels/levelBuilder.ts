@@ -3,9 +3,11 @@ import {
   KeyColor,
   LevelMap,
   LevelZone,
+  LightFxKind,
   MapBarrelSpawn,
   MapEnemySpawn,
   MapPickupSpawn,
+  MapPropSpawn,
   SkyTheme,
   TerminalLog,
   TextureId
@@ -23,6 +25,11 @@ export interface LevelBlueprintSpec {
   pickups: MapPickupSpawn[];
   barrels: MapBarrelSpawn[];
   enemies: MapEnemySpawn[];
+  props?: MapPropSpawn[];
+  /** Explicit wall coordinates to paint desperate blood-written warnings ("HUYE" / "MUERTE") or claw gouges */
+  wallOverrides?: { x: number; y: number; texture: TextureId }[];
+  /** Rectangular emergency red alarm zones */
+  alarmZones?: { x0: number; y0: number; x1: number; y1: number }[];
   terminals: { x: number; y: number; log: TerminalLog }[];
   zones: LevelZone[];
 }
@@ -46,6 +53,7 @@ export function buildAndValidateLevel(spec: LevelBlueprintSpec): LevelMap {
   const ceilGrid = new Uint8Array(size);
   const lightGrid = new Uint8Array(size);
   const doorKindGrid = new Uint8Array(size);
+  const lightFxGrid = new Uint8Array(size);
 
   let spawnX = 2.5;
   let spawnY = 2.5;
@@ -68,7 +76,7 @@ export function buildAndValidateLevel(spec: LevelBlueprintSpec): LevelMap {
       let wall = TextureId.NONE;
       let floor = TextureId.FLOOR_METAL;
       let ceil = spec.defaultIndoorCeiling;
-      let light = 25;
+      let light = 12;
       let doorCode: number = DOOR_CODE.NONE;
 
       switch (ch) {
@@ -85,77 +93,78 @@ export function buildAndValidateLevel(spec: LevelBlueprintSpec): LevelMap {
           wall = TextureId.HELL_BRICK;
           floor = TextureId.FLOOR_STONE;
           ceil = TextureId.HELL_BRICK;
-          light = 20;
+          light = 11;
           break;
         case 'V':
           wall = TextureId.VOLCANIC_ROCK;
           floor = TextureId.FLOOR_STONE;
           ceil = TextureId.NONE;
-          light = 22;
+          light = 12;
           break;
         case 'O':
           wall = TextureId.OBSIDIAN;
           floor = TextureId.FLOOR_STONE;
           ceil = TextureId.OBSIDIAN;
-          light = 21;
+          light = 11;
           break;
         case 'W':
           wall = TextureId.PORTAL_WALL;
           floor = TextureId.FLOOR_STONE;
           ceil = TextureId.NONE;
-          light = 30;
+          light = 25;
           break;
         case 'G':
           wall = TextureId.GRATE_WALL;
           floor = TextureId.FLOOR_GRATE;
-          light = 23;
+          light = 12;
           break;
         case 'T':
           wall = TextureId.TERMINAL_WALL;
-          light = 29;
+          light = 22;
           break;
         case 'X':
           wall = TextureId.EXIT_SWITCH;
-          light = 30;
+          light = 24;
           exitCells.push(idx);
           break;
         case 'F':
           wall = TextureId.DOOR_FRAME;
+          light = 14;
           break;
         case 'b':
           wall = TextureId.FRAME_BLUE;
-          light = 28;
+          light = 21;
           break;
         case 'y':
           wall = TextureId.FRAME_YELLOW;
-          light = 28;
+          light = 21;
           break;
         case 'r':
           wall = TextureId.FRAME_RED;
-          light = 28;
+          light = 21;
           break;
         case 'D':
           wall = TextureId.ARMORED_DOOR;
           floor = TextureId.FLOOR_GRATE;
-          light = 26;
+          light = 15;
           doorCode = DOOR_CODE.NORMAL;
           break;
         case '1':
           wall = TextureId.DOOR_BLUE;
           floor = TextureId.FLOOR_GRATE;
-          light = 28;
+          light = 20;
           doorCode = DOOR_CODE.BLUE;
           break;
         case '2':
           wall = TextureId.DOOR_YELLOW;
           floor = TextureId.FLOOR_GRATE;
-          light = 28;
+          light = 20;
           doorCode = DOOR_CODE.YELLOW;
           break;
         case '3':
           wall = TextureId.DOOR_RED;
           floor = TextureId.FLOOR_GRATE;
-          light = 28;
+          light = 20;
           doorCode = DOOR_CODE.RED;
           break;
         case 's':
@@ -164,7 +173,7 @@ export function buildAndValidateLevel(spec: LevelBlueprintSpec): LevelMap {
             spec.defaultIndoorCeiling === TextureId.CEIL_TECH
               ? TextureId.FLOOR_METAL
               : TextureId.FLOOR_STONE;
-          light = 23;
+          light = 13;
           doorCode = DOOR_CODE.SECRET;
           secretTotal++;
           break;
@@ -172,19 +181,19 @@ export function buildAndValidateLevel(spec: LevelBlueprintSpec): LevelMap {
           spawnX = x + 0.5;
           spawnY = y + 0.5;
           foundSpawn = true;
-          light = 28;
+          light = 17;
           break;
         case '.':
           floor = TextureId.FLOOR_METAL;
-          light = 25;
+          light = 12;
           break;
         case ',':
           floor = TextureId.FLOOR_GRATE;
-          light = 22;
+          light = 11;
           break;
         case ':':
           floor = TextureId.FLOOR_METAL;
-          light = 17; // Moody dark lab corridor
+          light = 8; // Oppressive pitch-dark cryo/lab corridor
           break;
         case 'h':
           floor = TextureId.FLOOR_STONE;
@@ -192,26 +201,26 @@ export function buildAndValidateLevel(spec: LevelBlueprintSpec): LevelMap {
             spec.secretWallTexture === TextureId.SECRET_OBSIDIAN
               ? TextureId.OBSIDIAN
               : TextureId.HELL_BRICK;
-          light = 19;
+          light = 10;
           break;
         case 'o':
           floor = TextureId.FLOOR_STONE;
           ceil = TextureId.NONE;
-          light = 29;
+          light = 16;
           break;
         case 'c':
           floor = TextureId.FLOOR_STONE;
           ceil = TextureId.NONE;
-          light = 23;
+          light = 13;
           break;
         case '~':
           floor = TextureId.ACID;
-          light = 28;
+          light = 22;
           break;
         case '^':
           floor = TextureId.LAVA;
           ceil = TextureId.NONE;
-          light = 31;
+          light = 26;
           break;
         default:
           throw new Error(
@@ -242,6 +251,88 @@ export function buildAndValidateLevel(spec: LevelBlueprintSpec): LevelMap {
     terminalLogs.set(idx, t.log);
   }
 
+  // Seed damaged flickering fluorescent clusters & emergency red klaxon zones
+  for (let y = 1; y < height - 1; y++) {
+    for (let x = 1; x < width - 1; x++) {
+      const idx = (y << widthShift) + x;
+      if (ceilGrid[idx] === TextureId.CEIL_TECH) {
+        const clusterHash = (((x >> 1) * 31 + (y >> 1) * 53) ^ ((x >> 2) * 17)) & 7;
+        if (clusterHash === 1 || clusterHash === 5) {
+          lightFxGrid[idx] = LightFxKind.FLICKER;
+        }
+      }
+      // Keycard security airlocks bathe nearby tiles in pulsing emergency red
+      const dk = doorKindGrid[idx];
+      if (dk === DOOR_CODE.BLUE || dk === DOOR_CODE.YELLOW || dk === DOOR_CODE.RED) {
+        for (let dy = -2; dy <= 2; dy++) {
+          for (let dx = -2; dx <= 2; dx++) {
+            const nx = x + dx;
+            const ny = y + dy;
+            if (nx > 0 && nx < width - 1 && ny > 0 && ny < height - 1) {
+              lightFxGrid[(ny << widthShift) + nx] = LightFxKind.EMERGENCY_RED;
+            }
+          }
+        }
+      }
+    }
+  }
+
+  if (spec.alarmZones) {
+    for (const az of spec.alarmZones) {
+      for (let y = Math.max(1, az.y0); y <= Math.min(height - 2, az.y1); y++) {
+        for (let x = Math.max(1, az.x0); x <= Math.min(width - 2, az.x1); x++) {
+          lightFxGrid[(y << widthShift) + x] = LightFxKind.EMERGENCY_RED;
+        }
+      }
+    }
+  }
+
+  // Stain floors & adjacent bulkheads around fallen Marine comrade massacre sites
+  const props: MapPropSpawn[] = spec.props ? [...spec.props] : [];
+  for (let i = 0; i < props.length; i++) {
+    const pr = props[i];
+    const gx = pr.x | 0;
+    const gy = pr.y | 0;
+    if (gx <= 0 || gx >= width - 1 || gy <= 0 || gy >= height - 1) continue;
+    const fIdx = (gy << widthShift) + gx;
+    if (floorGrid[fIdx] === TextureId.FLOOR_METAL) {
+      floorGrid[fIdx] = TextureId.FLOOR_METAL_BLOOD;
+    }
+
+    for (const [ox, oy] of [
+      [1, 0],
+      [-1, 0],
+      [0, 1],
+      [0, -1]
+    ]) {
+      const wx = gx + ox;
+      const wy = gy + oy;
+      const wIdx = (wy << widthShift) + wx;
+      if (doorKindGrid[wIdx] !== DOOR_CODE.NONE) continue;
+      if (wallGrid[wIdx] === TextureId.TECH_WALL) {
+        wallGrid[wIdx] = (i + wx + wy) & 1 ? TextureId.TECH_WALL_CLAWS : TextureId.TECH_WALL_BLOOD;
+      } else if (wallGrid[wIdx] === TextureId.LAB_WALL) {
+        wallGrid[wIdx] = (i + wx + wy) & 1 ? TextureId.LAB_WALL_CLAWS : TextureId.LAB_WALL_BLOOD;
+      }
+    }
+  }
+
+  // Apply explicit blood-written warnings & claw gouge wall overrides (never overwriting doors/secrets/terminals/exits)
+  if (spec.wallOverrides) {
+    for (const ov of spec.wallOverrides) {
+      if (ov.x < 0 || ov.x >= width || ov.y < 0 || ov.y >= height) continue;
+      const idx = (ov.y << widthShift) + ov.x;
+      if (
+        doorKindGrid[idx] === DOOR_CODE.NONE &&
+        wallGrid[idx] !== TextureId.NONE &&
+        wallGrid[idx] !== TextureId.TERMINAL_WALL &&
+        wallGrid[idx] !== TextureId.EXIT_SWITCH
+      ) {
+        wallGrid[idx] = ov.texture;
+      }
+    }
+  }
+
   const map: LevelMap = {
     name: spec.name,
     width,
@@ -257,8 +348,10 @@ export function buildAndValidateLevel(spec: LevelBlueprintSpec): LevelMap {
     pickups: spec.pickups,
     barrels: spec.barrels,
     enemies: spec.enemies,
+    props,
     skyTheme: spec.skyTheme,
     doorKindGrid,
+    lightFxGrid,
     terminalLogs,
     zones: spec.zones,
     secretTotal
@@ -300,6 +393,7 @@ function validateLevelCompletability(
   for (const p of map.pickups) checkEntityTile(`Pickup(${p.kind})`, p.x, p.y);
   for (const b of map.barrels) checkEntityTile('Barrel', b.x, b.y);
   for (const e of map.enemies) checkEntityTile(`Enemy(${e.archetype})`, e.x, e.y);
+  for (const pr of map.props) checkEntityTile(`Prop(${pr.kind})`, pr.x, pr.y);
 
   const runProgressionBfs = (
     allowSecrets: boolean

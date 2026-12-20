@@ -50,6 +50,10 @@ export class HudController {
   private readonly toastEl: HTMLDivElement;
   private readonly crosshairEl: HTMLDivElement;
   private readonly hitmarkerEl: HTMLDivElement;
+  private readonly vignetteEl: HTMLDivElement;
+  private readonly veinsEl: HTMLDivElement;
+  private readonly visorCanvas: HTMLCanvasElement;
+  private readonly visorCtx: CanvasRenderingContext2D | null;
   private readonly fxOverlayEl: HTMLDivElement;
 
   private readonly focusPromptEl: HTMLDivElement;
@@ -103,6 +107,8 @@ export class HudController {
   private lastFocusHtml = '';
   private lastHazardStr = '';
   private lastBossVisible = false;
+  private lastVisorHadDrops = false;
+  private lastVeinsOpacity = '';
 
   constructor(
     container: HTMLElement,
@@ -123,6 +129,19 @@ export class HudController {
 
     this.fxOverlayEl = document.createElement('div');
     this.fxOverlayEl.className = 'pb-fx-layer';
+
+    // Permanent oppressive horror vignette + low-health (<35%) pulsing blood veins + visor blood droplets
+    this.vignetteEl = document.createElement('div');
+    this.vignetteEl.className = 'pb-horror-vignette';
+
+    this.veinsEl = document.createElement('div');
+    this.veinsEl.className = 'pb-blood-veins';
+
+    this.visorCanvas = document.createElement('canvas');
+    this.visorCanvas.width = 320;
+    this.visorCanvas.height = 180;
+    this.visorCanvas.className = 'pb-visor-blood';
+    this.visorCtx = this.visorCanvas.getContext('2d');
 
     // Top telemetry, map & pause bar
     const topBar = document.createElement('div');
@@ -319,6 +338,9 @@ export class HudController {
     }
 
     hud.append(
+      this.vignetteEl,
+      this.veinsEl,
+      this.visorCanvas,
       this.fxOverlayEl,
       topBar,
       this.bossBarWrapEl,
@@ -626,6 +648,59 @@ export class HudController {
       this.fxOverlayEl.style.background = bgCss || 'transparent';
     }
 
+    // 7.5 Low-Health (<35%) Pulsing Blood Veins & Close-Range Visor Blood Splatter Droplets
+    if (!p.isDead && p.health < 35 && !devFlags.godMode) {
+      const severity = (35 - p.health) / 35;
+      const pulse = 0.5 + 0.5 * Math.sin(now * (0.007 + severity * 0.008));
+      const op = Math.min(0.95, 0.25 + severity * 0.52 + pulse * (0.15 + severity * 0.22)).toFixed(2);
+      if (op !== this.lastVeinsOpacity) {
+        this.lastVeinsOpacity = op;
+        this.veinsEl.style.opacity = op;
+      }
+    } else if (this.lastVeinsOpacity !== '0') {
+      this.lastVeinsOpacity = '0';
+      this.veinsEl.style.opacity = '0';
+    }
+
+    if (this.visorCtx) {
+      const drops = fx.visorDrops;
+      if (drops.length > 0) {
+        this.lastVisorHadDrops = true;
+        const vc = this.visorCtx;
+        const vw = this.visorCanvas.width;
+        const vh = this.visorCanvas.height;
+        vc.clearRect(0, 0, vw, vh);
+
+        for (let i = 0; i < drops.length; i++) {
+          const d = drops[i];
+          const cx = (d.xPct * 0.01) * vw;
+          const cy = (d.yPct * 0.01) * vh;
+          const r = d.sizePx * 0.42;
+          const drip = d.dripPx * 0.48;
+
+          vc.fillStyle = `rgba(115, 6, 10, ${(d.alpha * 0.88).toFixed(2)})`;
+          vc.beginPath();
+          vc.arc(cx, cy, r, 0, Math.PI * 2);
+          vc.fill();
+
+          // Gravity blood streak dripping down visor
+          vc.fillRect(cx - r * 0.36, cy, r * 0.72, drip);
+          vc.beginPath();
+          vc.arc(cx, cy + drip, r * 0.38, 0, Math.PI * 2);
+          vc.fill();
+
+          // Wet arterial specular glint
+          vc.fillStyle = `rgba(215, 36, 40, ${(d.alpha * 0.55).toFixed(2)})`;
+          vc.beginPath();
+          vc.arc(cx - r * 0.26, cy - r * 0.26, Math.max(1, r * 0.34), 0, Math.PI * 2);
+          vc.fill();
+        }
+      } else if (this.lastVisorHadDrops) {
+        this.lastVisorHadDrops = false;
+        this.visorCtx.clearRect(0, 0, this.visorCanvas.width, this.visorCanvas.height);
+      }
+    }
+
     // 8. Health, Armor & Illuminated Keycard Icons
     if (p.health !== this.lastHealth) {
       this.lastHealth = p.health;
@@ -796,6 +871,48 @@ export class HudController {
         inset: 0;
         pointer-events: none;
         transition: background 0.05s linear;
+      }
+      .pb-horror-vignette {
+        position: absolute;
+        inset: 0;
+        pointer-events: none;
+        background: radial-gradient(
+          circle at 50% 50%,
+          rgba(0, 0, 0, 0) 44%,
+          rgba(3, 1, 5, 0.52) 78%,
+          rgba(1, 0, 3, 0.88) 100%
+        );
+      }
+      .pb-blood-veins {
+        position: absolute;
+        inset: 0;
+        opacity: 0;
+        pointer-events: none;
+        transition: opacity 0.08s linear;
+        background:
+          radial-gradient(
+            circle at 50% 50%,
+            transparent 40%,
+            rgba(135, 6, 10, 0.38) 76%,
+            rgba(90, 2, 6, 0.86) 100%
+          ),
+          repeating-conic-gradient(
+            from 0deg at 50% 50%,
+            rgba(175, 10, 14, 0.16) 0deg 3deg,
+            transparent 3deg 17deg,
+            rgba(110, 4, 8, 0.2) 17deg 19deg,
+            transparent 19deg 31deg
+          );
+        mask-image: radial-gradient(circle at 50% 50%, transparent 48%, black 86%);
+        -webkit-mask-image: radial-gradient(circle at 50% 50%, transparent 48%, black 86%);
+      }
+      .pb-visor-blood {
+        position: absolute;
+        inset: 0;
+        width: 100%;
+        height: 100%;
+        image-rendering: pixelated;
+        pointer-events: none;
       }
       .pb-topbar {
         position: relative;

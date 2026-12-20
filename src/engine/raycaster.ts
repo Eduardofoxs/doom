@@ -3,6 +3,7 @@ import {
   BillboardSprite,
   DynamicLight,
   LIGHT_LEVELS,
+  LightFxKind,
   Particle25D,
   PlayerState,
   TEX_MASK,
@@ -17,7 +18,10 @@ import { World } from './world';
 const MAX_DDA_STEPS = 96;
 const MAX_GRATE_SLICES = 2048;
 const MAX_DEPTH_ITEMS = 3072;
-const FOG_DISTANCE_SCALE = 1.55;
+const FOG_DISTANCE_SCALE = 2.45;
+const FLASHLIGHT_MAX_RANGE = 11.2;
+const FLASHLIGHT_INV_RANGE = 1 / FLASHLIGHT_MAX_RANGE;
+const FLASHLIGHT_PEAK_BOOST = 15;
 
 const enum DepthItemKind {
   GRATE = 0,
@@ -53,6 +57,11 @@ export class Raycaster {
   private ceilDistTable!: Float32Array;
   private floorFogTable!: Int32Array;
   private ceilFogTable!: Int32Array;
+  private rowFlashTable!: Float32Array;
+  private readonly flickerLut = new Int32Array(8);
+  private readonly alarmBoostLut = new Int32Array(4);
+  private readonly alarmTintR = new Int32Array(4);
+  private readonly alarmDimGB = new Int32Array(4);
 
   // Preallocated transparent grate column queue across the frame
   private readonly grateCol = new Int32Array(MAX_GRATE_SLICES);
@@ -116,6 +125,7 @@ export class Raycaster {
     this.ceilDistTable = new Float32Array(h);
     this.floorFogTable = new Int32Array(h);
     this.ceilFogTable = new Int32Array(h);
+    this.rowFlashTable = new Float32Array(h);
   }
 
   getWidth(): number {
@@ -149,12 +159,14 @@ export class Raycaster {
     billboards: readonly BillboardSprite[] = [],
     particles: readonly Particle25D[] = [],
     dynamicLights: readonly DynamicLight[] = [],
-    ambientLightBias = 0
+    ambientLightBias = 0,
+    flashlightPower = 1.0
   ): void {
     const w = this.width;
     const h = this.height;
     const buf = this.buf32;
     const zBuf = this.zBuffer;
+    const isLE = this.textures.isLittleEndian;
 
     const map = world.map;
     const mapW = map.width;
@@ -166,6 +178,21 @@ export class Raycaster {
     const floorGrid = map.floorGrid;
     const ceilGrid = map.ceilGrid;
     const lightGrid = map.lightGrid;
+    const lightFxGrid = map.lightFxGrid;
+
+    // Precompute 8 broken-fluorescent stutter buckets & 4 emergency red klaxon phases for this frame
+    for (let k = 0; k < 8; k++) {
+      const t = elapsedSeconds * (7.5 + k * 1.1) + k * 2.37;
+      const wave = Math.sin(t) + 0.65 * Math.sin(t * 3.7) + 0.45 * Math.cos(t * 7.3);
+      this.flickerLut[k] = wave > 0.72 ? 6 : wave < -0.55 ? -6 : -1;
+    }
+    for (let k = 0; k < 4; k++) {
+      const pulse = 0.5 + 0.5 * Math.sin(elapsedSeconds * 3.9 + k * 1.57);
+      const p2 = pulse * pulse;
+      this.alarmBoostLut[k] = (2 + p2 * 7) | 0;
+      this.alarmTintR[k] = (14 + p2 * 64) | 0;
+      this.alarmDimGB[k] = (232 - p2 * 72) | 0; // /256 fixed-point green/blue attenuation
+    }
 
     const texById = this.textures.byId;
     const fallbackFrame = texById[TextureId.TECH_WALL]!.frames[0];
@@ -199,11 +226,17 @@ export class Raycaster {
     const ceilDistTbl = this.ceilDistTable;
     const floorFogTbl = this.floorFogTable;
     const ceilFogTbl = this.ceilFogTable;
+    const rowFlashTbl = this.rowFlashTable;
 
     const floorCamScale = eyeZ * projPlaneDist;
     const ceilCamScale = (1.0 - eyeZ) * projPlaneDist;
+    const invHalfH = 1 / Math.max(1, horizon);
 
     for (let y = 0; y < h; y++) {
+      const normY = (y - horizon) * invHalfH;
+      const vCone = 1 - normY * normY * 1.35;
+      rowFlashTbl[y] = vCone > 0 ? vCone : 0;
+
       if (y < horizon) {
         const dy = horizon - y;
         const d = ceilCamScale / dy;
@@ -237,6 +270,8 @@ export class Raycaster {
     // --- COLUMN-BY-COLUMN ZERO-OVERDRAW DDA PASS ---
     for (let x = 0; x < w; x++) {
       const cameraX = (2 * x) / w - 1;
+      const hConeRaw = 1 - cameraX * cameraX * 1.95;
+      const colFlash = hConeRaw > 0 ? hConeRaw * flashlightPower : 0;
       const rayDirX = dirX + planeX * cameraX;
       const rayDirY = dirY + planeY * cameraX;
 
@@ -371,13 +406,26 @@ export class Raycaster {
               }
 
               const ambient = lightGrid[prevCellIdx];
+              const fxMode = lightFxGrid[prevCellIdx];
+              const fxBoost =
+                fxMode === LightFxKind.FLICKER
+                  ? this.flickerLut[prevCellIdx & 7]
+                  : fxMode === LightFxKind.EMERGENCY_RED
+                    ? this.alarmBoostLut[(prevCellIdx >> 2) & 3]
+                    : 0;
+              const flashBoost =
+                d < FLASHLIGHT_MAX_RANGE
+                  ? (colFlash * (1 - d * FLASHLIGHT_INV_RANGE) * FLASHLIGHT_PEAK_BOOST) | 0
+                  : 0;
+              const nearAura = d < 2.2 ? ((1 - d * 0.45) * 5) | 0 : 0;
               const dirPenalty = side === 1 ? 4 : 0;
               const fogPenalty = (d * FOG_DISTANCE_SCALE) | 0;
               const dynBoost =
                 dynLightCount > 0
                   ? this.sampleDynamicLights(gwx, gwy, dynamicLights, dynLightCount)
                   : 0;
-              let light = ambient - dirPenalty - fogPenalty + dynBoost;
+              let light =
+                ambient + fxBoost + flashBoost + nearAura - dirPenalty - fogPenalty + dynBoost;
               if (light < 0) light = 0;
               else if (light >= LIGHT_LEVELS) light = LIGHT_LEVELS - 1;
 
@@ -465,11 +513,27 @@ export class Raycaster {
             dynLightCount > 0
               ? this.sampleDynamicLights(wx, wy, dynamicLights, dynLightCount)
               : 0;
-          let light = lightGrid[mIdx] - ceilFogTbl[y] - 2 + dynBoost + ambientLightBias;
+          const fxMode = lightFxGrid[mIdx];
+          const fxBoost =
+            fxMode === LightFxKind.FLICKER
+              ? this.flickerLut[mIdx & 7]
+              : fxMode === LightFxKind.EMERGENCY_RED
+                ? this.alarmBoostLut[(mIdx >> 2) & 3]
+                : 0;
+          const flashBoost =
+            dist < FLASHLIGHT_MAX_RANGE
+              ? (colFlash * rowFlashTbl[y] * (1 - dist * FLASHLIGHT_INV_RANGE) * FLASHLIGHT_PEAK_BOOST) | 0
+              : 0;
+          let light =
+            lightGrid[mIdx] + fxBoost + flashBoost - ceilFogTbl[y] - 2 + dynBoost + ambientLightBias;
           if (light < 0) light = 0;
           else if (light >= LIGHT_LEVELS) light = LIGHT_LEVELS - 1;
 
-          buf[pixIdx] = cFrame.shaded[light][(ty << TEX_SHIFT) + tx];
+          let col = cFrame.shaded[light][(ty << TEX_SHIFT) + tx];
+          if (fxMode === LightFxKind.EMERGENCY_RED) {
+            col = this.applyEmergencyRedTint(col, (mIdx >> 2) & 3, isLE);
+          }
+          buf[pixIdx] = col;
         }
         pixIdx += w;
       }
@@ -484,6 +548,19 @@ export class Raycaster {
           fallbackFrame
         );
         const ambient = lightGrid[prevCellIdx];
+        const fxMode = lightFxGrid[prevCellIdx];
+        const alarmPhase = (prevCellIdx >> 2) & 3;
+        const fxBoost =
+          fxMode === LightFxKind.FLICKER
+            ? this.flickerLut[prevCellIdx & 7]
+            : fxMode === LightFxKind.EMERGENCY_RED
+              ? this.alarmBoostLut[alarmPhase]
+              : 0;
+        const flashBoost =
+          perpWallDist < FLASHLIGHT_MAX_RANGE
+            ? (colFlash * (1 - perpWallDist * FLASHLIGHT_INV_RANGE) * FLASHLIGHT_PEAK_BOOST) | 0
+            : 0;
+        const nearAura = perpWallDist < 2.2 ? ((1 - perpWallDist * 0.45) * 5) | 0 : 0;
         const dirPenalty = side === 1 ? 4 : 0;
         const fogPenalty = (perpWallDist * FOG_DISTANCE_SCALE) | 0;
         const dynBoost =
@@ -491,7 +568,8 @@ export class Raycaster {
             ? this.sampleDynamicLights(hitWorldX, hitWorldY, dynamicLights, dynLightCount)
             : 0;
 
-        let wallLight = ambient - dirPenalty - fogPenalty + dynBoost + ambientLightBias;
+        let wallLight =
+          ambient + fxBoost + flashBoost + nearAura - dirPenalty - fogPenalty + dynBoost + ambientLightBias;
         if (wallLight < 0) wallLight = 0;
         else if (wallLight >= LIGHT_LEVELS) wallLight = LIGHT_LEVELS - 1;
 
@@ -500,11 +578,24 @@ export class Raycaster {
         let texPosFp = ((drawStart - wallTopExact) * stepFp) | 0;
 
         pixIdx = drawStart * w + x;
-        for (let y = drawStart; y <= drawEnd; y++) {
-          const texY = (texPosFp >>> 16) & TEX_MASK;
-          texPosFp += stepFp;
-          buf[pixIdx] = shadedTex[(texY << TEX_SHIFT) + wallTexX];
-          pixIdx += w;
+        if (fxMode === LightFxKind.EMERGENCY_RED) {
+          for (let y = drawStart; y <= drawEnd; y++) {
+            const texY = (texPosFp >>> 16) & TEX_MASK;
+            texPosFp += stepFp;
+            buf[pixIdx] = this.applyEmergencyRedTint(
+              shadedTex[(texY << TEX_SHIFT) + wallTexX],
+              alarmPhase,
+              isLE
+            );
+            pixIdx += w;
+          }
+        } else {
+          for (let y = drawStart; y <= drawEnd; y++) {
+            const texY = (texPosFp >>> 16) & TEX_MASK;
+            texPosFp += stepFp;
+            buf[pixIdx] = shadedTex[(texY << TEX_SHIFT) + wallTexX];
+            pixIdx += w;
+          }
         }
       }
 
@@ -540,11 +631,28 @@ export class Raycaster {
           dynLightCount > 0
             ? this.sampleDynamicLights(wx, wy, dynamicLights, dynLightCount)
             : 0;
-        let light = lightGrid[mIdx] - floorFogTbl[y] + dynBoost + ambientLightBias;
+        const fxMode = lightFxGrid[mIdx];
+        const fxBoost =
+          fxMode === LightFxKind.FLICKER
+            ? this.flickerLut[mIdx & 7]
+            : fxMode === LightFxKind.EMERGENCY_RED
+              ? this.alarmBoostLut[(mIdx >> 2) & 3]
+              : 0;
+        const flashBoost =
+          dist < FLASHLIGHT_MAX_RANGE
+            ? (colFlash * rowFlashTbl[y] * (1 - dist * FLASHLIGHT_INV_RANGE) * FLASHLIGHT_PEAK_BOOST) | 0
+            : 0;
+        const nearAura = dist < 2.2 ? ((1 - dist * 0.45) * 5) | 0 : 0;
+        let light =
+          lightGrid[mIdx] + fxBoost + flashBoost + nearAura - floorFogTbl[y] + dynBoost + ambientLightBias;
         if (light < 0) light = 0;
         else if (light >= LIGHT_LEVELS) light = LIGHT_LEVELS - 1;
 
-        buf[pixIdx] = fFrame.shaded[light][(ty << TEX_SHIFT) + tx];
+        let col = fFrame.shaded[light][(ty << TEX_SHIFT) + tx];
+        if (fxMode === LightFxKind.EMERGENCY_RED) {
+          col = this.applyEmergencyRedTint(col, (mIdx >> 2) & 3, isLE);
+        }
+        buf[pixIdx] = col;
         pixIdx += w;
       }
     }
@@ -565,7 +673,8 @@ export class Raycaster {
       grateCount,
       billboards,
       particles,
-      dynamicLights
+      dynamicLights,
+      flashlightPower
     );
 
     // Flush pixel buffer to canvas
@@ -597,7 +706,8 @@ export class Raycaster {
     grateCount: number,
     billboards: readonly BillboardSprite[],
     particles: readonly Particle25D[],
-    dynamicLights: readonly DynamicLight[]
+    dynamicLights: readonly DynamicLight[],
+    flashlightPower: number
   ): void {
     const list = this.activeDepthList;
     list.length = 0;
@@ -737,11 +847,26 @@ export class Raycaster {
         if (!sp.fullBright) {
           const cx = (sp.x | 0) & mapMaskX;
           const cy = (sp.y | 0) & mapMaskY;
-          const ambient = lightGrid[(cy << mapShift) + cx];
+          const cIdx = (cy << mapShift) + cx;
+          const ambient = lightGrid[cIdx];
+          const fxMode = map.lightFxGrid[cIdx];
+          const fxBoost =
+            fxMode === LightFxKind.FLICKER
+              ? this.flickerLut[cIdx & 7]
+              : fxMode === LightFxKind.EMERGENCY_RED
+                ? this.alarmBoostLut[(cIdx >> 2) & 3]
+                : 0;
+          const camX = item.tx / ty;
+          const sCone = Math.max(0, 1 - camX * camX * 1.95) * flashlightPower;
+          const flashBoost =
+            ty < FLASHLIGHT_MAX_RANGE
+              ? (sCone * (1 - ty * FLASHLIGHT_INV_RANGE) * FLASHLIGHT_PEAK_BOOST) | 0
+              : 0;
+          const nearAura = ty < 2.2 ? ((1 - ty * 0.45) * 5) | 0 : 0;
           const fog = (ty * FOG_DISTANCE_SCALE) | 0;
           const dyn =
             dynCount > 0 ? this.sampleDynamicLights(sp.x, sp.y, dynamicLights, dynCount) : 0;
-          lightLevel = ambient - fog + dyn;
+          lightLevel = ambient + fxBoost + flashBoost + nearAura - fog + dyn;
           if (lightLevel < 0) lightLevel = 0;
           else if (lightLevel >= LIGHT_LEVELS) lightLevel = LIGHT_LEVELS - 1;
         }
@@ -842,6 +967,23 @@ export class Raycaster {
       }
     }
     return totalBoost | 0;
+  }
+
+  private applyEmergencyRedTint(col: number, phaseIdx: number, isLE: boolean): number {
+    const addR = this.alarmTintR[phaseIdx];
+    const dim = this.alarmDimGB[phaseIdx];
+    if (isLE) {
+      let r = (col & 0xff) + addR;
+      if (r > 255) r = 255;
+      const g = (((col >>> 8) & 0xff) * dim) >>> 8;
+      const b = (((col >>> 16) & 0xff) * dim) >>> 8;
+      return (0xff000000 | (b << 16) | (g << 8) | r) >>> 0;
+    }
+    let r = ((col >>> 24) & 0xff) + addR;
+    if (r > 255) r = 255;
+    const g = (((col >>> 16) & 0xff) * dim) >>> 8;
+    const b = (((col >>> 8) & 0xff) * dim) >>> 8;
+    return ((r << 24) | (g << 16) | (b << 8) | 0xff) >>> 0;
   }
 
   private resolveFrame(

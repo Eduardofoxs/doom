@@ -13,6 +13,7 @@ import {
   EnemyEntity,
   InputSnapshot,
   LevelMap,
+  MapPropSpawn,
   PickupEntity,
   PickupKind,
   PlayerState,
@@ -74,6 +75,7 @@ export class CombatManager {
   private readonly barrels: BarrelEntity[] = [];
   private readonly projectiles: ProjectileEntity[] = [];
   private readonly transientLights: TransientPointLight[] = [];
+  private mapProps: MapPropSpawn[] = [];
 
   private readonly frameBillboards: BillboardSprite[] = [];
   private readonly frameLights: DynamicLight[] = [];
@@ -112,7 +114,9 @@ export class CombatManager {
       bfgFlash: 0,
       hitmarkerTimer: 0,
       weaponGrinTimer: 0,
-      ouchTimer: 0
+      ouchTimer: 0,
+      flashlightPower: 1.0,
+      visorDrops: []
     };
 
     this.reset(map, WeaponId.PISTOL);
@@ -155,6 +159,9 @@ export class CombatManager {
     this.screenFx.hitmarkerTimer = 0;
     this.screenFx.weaponGrinTimer = 0;
     this.screenFx.ouchTimer = 0;
+    this.screenFx.flashlightPower = 1.0;
+    this.screenFx.visorDrops.length = 0;
+    this.mapProps = map.props ? [...map.props] : [];
 
     for (let i = 0; i < map.pickups.length; i++) {
       const p = map.pickups[i];
@@ -381,6 +388,9 @@ export class CombatManager {
       },
       onSpawnBloodBurst: (x, y, z, color, count) => {
         this.particles.spawnBloodSplatter(x, y, z, color, count);
+      },
+      onSpawnGibBurst: (x, y, z, color) => {
+        this.particles.spawnGoreGibs(x, y, z, color, 20);
       },
       onDropPickup: (x, y, kind) => {
         this.spawnPickupEntity(x, y, kind, false);
@@ -699,7 +709,8 @@ export class CombatManager {
           spec.range,
           spec.damage * this.difficulty.playerDamageMult,
           knockForce,
-          world
+          world,
+          spec.id
         );
         if (hitSomething) madeChainsawContact = true;
       }
@@ -814,7 +825,8 @@ export class CombatManager {
     maxRange: number,
     damage: number,
     knockForce: number,
-    world: World
+    world: World,
+    weaponId: WeaponId = WeaponId.PISTOL
   ): boolean {
     const dirX = Math.cos(angle);
     const dirY = Math.sin(angle);
@@ -870,13 +882,37 @@ export class CombatManager {
       const hx = startX + dirX * bestDist;
       const hy = startY + dirY * bestDist;
       const spec = ENEMY_SPECS[bestEnemy.archetype];
-      this.particles.spawnBloodSplatter(hx, hy, impactZ + bestEnemy.zOffset, spec.bloodColor, 10);
+      this.particles.spawnBloodSplatter(hx, hy, impactZ + bestEnemy.zOffset, spec.bloodColor, 14);
 
-      this.enemies.damageEnemy(bestEnemy, damage, dirX, dirY, knockForce, 'player', {
-        onSpawnBloodBurst: (x, y, z, col, cnt) =>
-          this.particles.spawnBloodSplatter(x, y, z, col, cnt),
-        onDropPickup: (x, y, kind) => this.spawnPickupEntity(x, y, kind, false)
-      });
+      const closeGoreKillCandidate =
+        weaponId === WeaponId.CHAINSAW ||
+        (weaponId === WeaponId.SHOTGUN && bestDist <= 3.6);
+
+      const killed = this.enemies.damageEnemy(
+        bestEnemy,
+        damage,
+        dirX,
+        dirY,
+        knockForce,
+        'player',
+        {
+          onSpawnBloodBurst: (x, y, z, col, cnt) =>
+            this.particles.spawnBloodSplatter(x, y, z, col, cnt),
+          onSpawnGibBurst: (x, y, z, col) =>
+            this.particles.spawnGoreGibs(x, y, z, col, 18),
+          onDropPickup: (x, y, kind) => this.spawnPickupEntity(x, y, kind, false)
+        },
+        closeGoreKillCandidate
+      );
+
+      // Visceral blood droplets splattered across player's visor on close-range chainsaw/shotgun carnage
+      if (
+        (weaponId === WeaponId.CHAINSAW && bestDist <= 2.3 && Math.random() < 0.45) ||
+        (killed && bestDist <= 3.6 && (weaponId === WeaponId.SHOTGUN || weaponId === WeaponId.CHAINSAW))
+      ) {
+        this.addVisorBloodSplatter(killed ? 4 : 1);
+      }
+
       this.screenFx.hitmarkerTimer = 0.14;
       return true;
     }
@@ -1183,7 +1219,8 @@ export class CombatManager {
               dirY,
               p.kind === 'bfg' ? 7.5 : 2.6,
               attacker,
-              enemyCb
+              enemyCb,
+              p.kind === 'bfg'
             );
 
             if (p.owner === 'player') {
@@ -1242,7 +1279,7 @@ export class CombatManager {
               const dmg = p.splashDamage * falloff;
               const kx = d > 0.01 ? (e.x - p.x) / d : dirX;
               const ky = d > 0.01 ? (e.y - p.y) / d : dirY;
-              this.enemies.damageEnemy(e, dmg, kx, ky, 8.5 * falloff, 'player', enemyCb);
+              this.enemies.damageEnemy(e, dmg, kx, ky, 8.5 * falloff, 'player', enemyCb, true);
               this.screenFx.hitmarkerTimer = 0.24;
             }
           }
@@ -1652,6 +1689,37 @@ export class CombatManager {
     fx.weaponGrinTimer = Math.max(0, fx.weaponGrinTimer - dt);
     fx.ouchTimer = Math.max(0, fx.ouchTimer - dt);
 
+    // Tactical Flashlight interference flicker when heavy monsters lurk nearby or health is critical (<35%)
+    const prox = this.enemies.getHorrorProximity(player.x, player.y);
+    const heavyStress = prox.nearestHeavyDist < 8.8 ? 1 - prox.nearestHeavyDist / 8.8 : 0;
+    const lowHpStress = !player.isDead && player.health < 35 ? (35 - player.health) / 35 : 0;
+    const flickerStress = Math.max(heavyStress, lowHpStress * 0.9);
+
+    if (flickerStress > 0.04) {
+      const n =
+        Math.sin(elapsedSeconds * 19.3) * 0.45 +
+        Math.sin(elapsedSeconds * 43.7) * 0.35 +
+        Math.cos(elapsedSeconds * 67.1) * 0.2;
+      if (n > 0.52 - flickerStress * 0.28) {
+        fx.flashlightPower = Math.max(0.28, 1 - flickerStress * (0.45 + n * 0.3));
+      } else {
+        fx.flashlightPower = Math.min(1, fx.flashlightPower + dt * 5.5);
+      }
+    } else {
+      fx.flashlightPower = Math.min(1, fx.flashlightPower + dt * 4.5);
+    }
+
+    // Decay & slowly drip visor blood droplets
+    for (let i = fx.visorDrops.length - 1; i >= 0; i--) {
+      const d = fx.visorDrops[i];
+      d.alpha -= d.decay * dt;
+      d.yPct = Math.min(98, d.yPct + dt * (1.2 + d.sizePx * 0.05));
+      d.dripPx = Math.min(44, d.dripPx + dt * 5.5);
+      if (d.alpha <= 0.01) {
+        fx.visorDrops.splice(i, 1);
+      }
+    }
+
     if (fx.shakeTimer > 0) {
       fx.shakeTimer = Math.max(0, fx.shakeTimer - dt);
       fx.shakeMagnitude *= Math.max(0, 1 - dt * 6.5);
@@ -1673,9 +1741,87 @@ export class CombatManager {
     }
   }
 
+  private addVisorBloodSplatter(dropCount: number): void {
+    const drops = this.screenFx.visorDrops;
+    for (let i = 0; i < dropCount; i++) {
+      // Keep center crosshair area clear enough to aim while splattering visor perimeter & mid-zones
+      let xPct = 8 + Math.random() * 84;
+      let yPct = 10 + Math.random() * 76;
+      if (Math.abs(xPct - 50) < 11 && Math.abs(yPct - 50) < 11) {
+        xPct += xPct < 50 ? -14 : 14;
+      }
+      if (drops.length >= 16) {
+        drops.shift();
+      }
+      drops.push({
+        xPct,
+        yPct,
+        sizePx: 9 + Math.random() * 19,
+        dripPx: 2 + Math.random() * 8,
+        alpha: 0.72 + Math.random() * 0.22,
+        decay: 0.16 + Math.random() * 0.08
+      });
+    }
+  }
+
   private rebuildRenderQueues(elapsedSeconds: number): void {
     this.frameBillboards.length = 0;
     this.frameLights.length = 0;
+
+    // 0. Horror Storytelling Props (Fallen Marine comrades, sparking cracked visors, scattered gear & blood)
+    for (let i = 0; i < this.mapProps.length; i++) {
+      const mp = this.mapProps[i];
+      let spriteId = SpriteId.MARINE_CORPSE_SLUMPED;
+      let scale = 0.82;
+
+      switch (mp.kind) {
+        case 'marine_slumped':
+          spriteId = SpriteId.MARINE_CORPSE_SLUMPED;
+          scale = 0.82;
+          break;
+        case 'marine_flicker': {
+          const sparkWave =
+            Math.sin(elapsedSeconds * 11.4 + i * 3.1) +
+            0.7 * Math.cos(elapsedSeconds * 27.9 + i * 1.7);
+          const visorSparkOn = sparkWave > 0.58;
+          spriteId = visorSparkOn
+            ? SpriteId.MARINE_CORPSE_FALLEN_0
+            : SpriteId.MARINE_CORPSE_FALLEN_1;
+          scale = 0.84;
+          if (visorSparkOn) {
+            this.frameLights.push({
+              x: mp.x,
+              y: mp.y,
+              radius: 2.3,
+              intensity: 4.5
+            });
+          }
+          break;
+        }
+        case 'marine_gear':
+          spriteId = SpriteId.MARINE_GEAR_SCATTER;
+          scale = 0.76;
+          break;
+        case 'blood_pool':
+          spriteId = SpriteId.GORE_BLOOD_POOL;
+          scale = 0.94;
+          break;
+        case 'gib_pile':
+          spriteId = SpriteId.GORE_GIB_PILE;
+          scale = 0.84;
+          break;
+      }
+
+      this.frameBillboards.push({
+        x: mp.x,
+        y: mp.y,
+        zOffset: 0,
+        scale,
+        spriteId,
+        fullBright: false,
+        tintMode: 'none'
+      });
+    }
 
     for (let i = 0; i < this.pickups.length; i++) {
       const p = this.pickups[i];

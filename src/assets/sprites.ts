@@ -1,18 +1,17 @@
 import {
-  ENEMY_ARCHETYPE_COUNT,
-  ENEMY_FRAMES_PER_ARCHETYPE,
   KeyColor,
   LIGHT_LEVELS,
   SpriteId,
   TEX_SIZE,
-  TextureFrame
+  TextureFrame,
+  TOTAL_SPRITE_COUNT
 } from '../types';
 import {
   generateAllEnemySprites,
   generateEnemyProjectileSprites
 } from './enemySprites';
 
-const FOG_COLOR = { r: 10, g: 7, b: 12 };
+const FOG_COLOR = { r: 4, g: 3, b: 6 };
 
 function clampByte(v: number): number {
   return v < 0 ? 0 : v > 255 ? 255 : v | 0;
@@ -103,8 +102,8 @@ class SpriteBuilder {
     for (let lvl = 0; lvl < LIGHT_LEVELS; lvl++) {
       const table = new Uint32Array(TEX_SIZE * TEX_SIZE);
       const norm = lvl / (LIGHT_LEVELS - 1);
-      const lightFactor = 0.08 + 0.92 * Math.pow(norm, 1.2);
-      const fogBlend = Math.pow(1 - norm, 1.8) * 0.72;
+      const lightFactor = 0.04 + 0.96 * Math.pow(norm, 1.42);
+      const fogBlend = Math.pow(1 - norm, 1.62) * 0.9;
 
       for (let i = 0; i < TEX_SIZE * TEX_SIZE; i++) {
         if (this.alpha[i] === 0) {
@@ -483,13 +482,208 @@ function makeKeycardPickup(isLE: boolean, color: KeyColor): TextureFrame {
   return s.build();
 }
 
+/** Persistent glistening dark-crimson blood puddle flush on the floor */
+function makeGoreBloodPool(isLE: boolean): TextureFrame {
+  const s = new SpriteBuilder(isLE);
+  for (let y = 50; y <= 62; y++) {
+    const ny = (y - 56) / 6.2;
+    for (let x = 8; x <= 56; x++) {
+      const nx = (x - 32) / 23.5;
+      const wobble = Math.sin(x * 0.35 + y * 0.7) * 0.14 + (hash2D(x, y, 610) - 0.5) * 0.16;
+      const d = nx * nx + ny * ny + wobble;
+      if (d <= 1.0) {
+        const core = d < 0.45;
+        const spec = y === 54 && (x === 24 || x === 25 || x === 37);
+        if (spec) {
+          s.set(x, y, 210, 58, 62, 15);
+        } else if (core) {
+          s.set(x, y, 86, 5, 9, 0);
+        } else {
+          s.set(x, y, 134, 11, 15, 0);
+        }
+      }
+    }
+  }
+  return s.build();
+}
+
+/** Obliterated organic gore pile (shattered ribs, dark meat chunks & arterial puddle) */
+function makeGoreGibPile(isLE: boolean): TextureFrame {
+  const s = new SpriteBuilder(isLE);
+  // Base blood pool
+  for (let y = 49; y <= 62; y++) {
+    const ny = (y - 56) / 6.5;
+    for (let x = 9; x <= 55; x++) {
+      const nx = (x - 32) / 23;
+      if (nx * nx + ny * ny + (hash2D(x, y, 712) - 0.5) * 0.2 <= 1.0) {
+        s.set(x, y, 98, 7, 11);
+      }
+    }
+  }
+
+  // Visceral flesh mounds
+  const chunks: readonly [number, number, number][] = [
+    [23, 53, 5],
+    [32, 51, 6.5],
+    [41, 54, 4.8],
+    [28, 56, 4.5],
+    [37, 56, 4.2]
+  ];
+  for (const [cx, cy, r] of chunks) {
+    s.circle(cx, cy, r, 138, 16, 20);
+    s.circle(cx - 1, cy - 1, r * 0.6, 182, 28, 30);
+  }
+
+  // Exposed white/ivory rib & bone shards sticking out of gore
+  for (const bx of [26, 30, 34, 38]) {
+    for (let dy = 0; dy < 6; dy++) {
+      s.set(bx + (dy >> 1), 46 + dy, 220 - dy * 12, 205 - dy * 14, 185 - dy * 14);
+    }
+  }
+
+  return s.build();
+}
+
+/** Slumped fallen UAC Marine comrade sitting dead against a bulkhead in a pool of blood */
+function makeMarineCorpseSlumped(isLE: boolean): TextureFrame {
+  const s = new SpriteBuilder(isLE);
+
+  // Dark blood pool spreading beneath boots & hips
+  for (let y = 52; y <= 62; y++) {
+    const ny = (y - 57.5) / 5.2;
+    for (let x = 10; x <= 54; x++) {
+      const nx = (x - 32) / 22;
+      if (nx * nx + ny * ny <= 1.0) {
+        s.set(x, y, nx * nx + ny * ny < 0.5 ? 78 : 122, 6, 10);
+      }
+    }
+  }
+
+  // Outstretched limp legs & UAC armored boots
+  s.rect(17, 51, 11, 6, 44, 52, 46); // Left leg
+  s.rect(34, 52, 12, 6, 40, 48, 42); // Right leg
+  s.rect(13, 54, 6, 6, 28, 30, 34);  // Left boot
+  s.rect(44, 55, 6, 6, 28, 30, 34);  // Right boot
+
+  // Torn Olive-Slate UAC Tactical Chest Armor slumped back
+  s.rect(22, 34, 18, 18, 56, 70, 58);
+  s.rect(24, 35, 14, 14, 68, 84, 70);
+  // Ripped bloody chest cavity wound across armor!
+  for (let y = 38; y <= 48; y++) {
+    for (let x = 26; x <= 36; x++) {
+      if (Math.abs(x - 26 - (y - 38)) <= 2 || hash2D(x, y, 901) > 0.55) {
+        s.set(x, y, (x + y) & 1 ? 164 : 96, 10, 14);
+      }
+    }
+  }
+
+  // Limp arms hanging to the floor
+  s.rect(17, 36, 5, 15, 48, 60, 50);
+  s.rect(40, 37, 5, 15, 48, 60, 50);
+  s.rect(16, 50, 4, 3, 145, 92, 74); // Bloody glove/hand
+
+  // Tilted UAC Marine Helmet slumped onto chest with shattered dark-crimson visor
+  s.circle(30, 29, 6.2, 62, 78, 64);
+  s.rect(25, 25, 10, 3, 82, 98, 84);
+  // Cracked bloody visor
+  s.rect(26, 29, 9, 4, 22, 26, 32);
+  s.set(28, 30, 195, 28, 28, 85);
+  s.set(29, 31, 165, 18, 22);
+  s.set(32, 30, 90, 185, 220, 130); // Faint dying HUD LED
+
+  return s.build();
+}
+
+/**
+ * Fallen UAC Marine lying in a pool of blood with a CRACKED FLICKERING HELMET VISOR!
+ * Frame 0 = visor sparking bright cyan/white; Frame 1 = visor dim/dead.
+ */
+function makeMarineCorpseFallen(isLE: boolean, flickerOn: boolean): TextureFrame {
+  const s = new SpriteBuilder(isLE);
+
+  // Wide arterial blood pool
+  for (let y = 51; y <= 62; y++) {
+    const ny = (y - 57) / 5.6;
+    for (let x = 6; x <= 58; x++) {
+      const nx = (x - 31) / 25;
+      if (nx * nx + ny * ny + (hash2D(x, y, 313) - 0.5) * 0.18 <= 1.0) {
+        s.set(x, y, nx * nx + ny * ny < 0.45 ? 82 : 128, 7, 11);
+      }
+    }
+  }
+
+  // Prone Marine torso, legs & boots lying horizontally (x: 11..54, y: 46..58)
+  s.rect(34, 49, 15, 7, 46, 56, 48); // Legs
+  s.rect(48, 50, 6, 7, 26, 28, 32);  // Combat boots
+  s.rect(19, 45, 17, 10, 62, 78, 64); // Armored torso
+  s.rect(21, 44, 12, 3, 80, 96, 82);  // Shoulder plate
+
+  // Violent claw wound across torso
+  s.rect(24, 47, 8, 6, 148, 12, 16);
+  s.rect(26, 49, 5, 4, 92, 6, 10);
+
+  // Desperate outstretched arm
+  s.rect(9, 52, 11, 4, 52, 64, 54);
+  s.rect(6, 53, 4, 3, 168, 112, 88);
+
+  // Helmet on left side (x: 12..21, y: 43..52)
+  s.circle(16, 47, 5.4, 66, 84, 68);
+  // Cracked Visor (sparks & illuminates in darkness on flickerOn!)
+  if (flickerOn) {
+    s.rect(12, 46, 6, 4, 85, 225, 255, 240);
+    s.set(14, 47, 255, 255, 255, 255);
+    s.set(15, 48, 255, 90, 70, 220);
+  } else {
+    s.rect(12, 46, 6, 4, 20, 38, 46, 35);
+    s.set(14, 47, 155, 22, 24, 45);
+  }
+
+  return s.build();
+}
+
+/** Dropped bloody Marine helmet + abandoned UAC assault rifle & spent casings */
+function makeMarineGearScatter(isLE: boolean): TextureFrame {
+  const s = new SpriteBuilder(isLE);
+
+  // Blood splatter underneath gear
+  for (let y = 54; y <= 61; y++) {
+    for (let x = 14; x <= 50; x++) {
+      const d = ((x - 30) / 18) ** 2 + ((y - 58) / 4) ** 2;
+      if (d <= 1.0) s.set(x, y, 115, 9, 13);
+    }
+  }
+
+  // Abandoned UAC Pulse Rifle lying diagonally on floor
+  s.rect(24, 53, 24, 4, 44, 48, 56);
+  s.rect(20, 54, 6, 5, 30, 32, 38); // Stock
+  s.rect(33, 56, 4, 5, 34, 38, 44); // Magazine
+  s.rect(47, 54, 6, 2, 78, 84, 92); // Barrel
+  s.set(38, 54, 255, 70, 55, 210);  // Red empty-ammo LED on rifle
+
+  // Severed/dropped Marine Helmet next to rifle
+  s.circle(21, 51, 5.5, 64, 80, 66);
+  s.rect(18, 50, 6, 4, 24, 32, 38);
+  s.set(19, 51, 185, 20, 22); // Blood crack across visor
+  s.set(20, 52, 185, 20, 22);
+
+  // Spent brass shell casings glinting on deck
+  for (const [cx, cy] of [
+    [30, 60],
+    [36, 59],
+    [42, 60],
+    [27, 58]
+  ]) {
+    s.rect(cx, cy, 2, 1, 225, 182, 68, 90);
+  }
+
+  return s.build();
+}
+
 export class ProceduralSpriteBank {
   private readonly frames: TextureFrame[];
 
   constructor(isLittleEndian: boolean) {
-    this.frames = new Array(
-      SpriteId.ENEMY_SPRITE_BASE + ENEMY_ARCHETYPE_COUNT * ENEMY_FRAMES_PER_ARCHETYPE
-    );
+    this.frames = new Array(TOTAL_SPRITE_COUNT);
     this.frames[SpriteId.BARREL_IDLE_0] = makeBarrelIdle(isLittleEndian, 0);
     this.frames[SpriteId.BARREL_IDLE_1] = makeBarrelIdle(isLittleEndian, 1);
     this.frames[SpriteId.BARREL_EXP_0] = makeBarrelExplosion(isLittleEndian, 0);
@@ -532,6 +726,14 @@ export class ProceduralSpriteBank {
     for (let i = 0; i < enemyFrames.length; i++) {
       this.frames[SpriteId.ENEMY_SPRITE_BASE + i] = enemyFrames[i];
     }
+
+    // Horror Overhaul: Fallen Marine comrades, flickering visors, scattered gear, blood pools & gibs
+    this.frames[SpriteId.MARINE_CORPSE_SLUMPED] = makeMarineCorpseSlumped(isLittleEndian);
+    this.frames[SpriteId.MARINE_CORPSE_FALLEN_0] = makeMarineCorpseFallen(isLittleEndian, true);
+    this.frames[SpriteId.MARINE_CORPSE_FALLEN_1] = makeMarineCorpseFallen(isLittleEndian, false);
+    this.frames[SpriteId.MARINE_GEAR_SCATTER] = makeMarineGearScatter(isLittleEndian);
+    this.frames[SpriteId.GORE_BLOOD_POOL] = makeGoreBloodPool(isLittleEndian);
+    this.frames[SpriteId.GORE_GIB_PILE] = makeGoreGibPile(isLittleEndian);
   }
 
   getFrame(id: SpriteId): TextureFrame {

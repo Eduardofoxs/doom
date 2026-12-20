@@ -583,7 +583,18 @@ export class GameLoop {
       this.callbacks.onHudMessage?.(combatMsg);
     }
 
-    // 7. Render 2.5D raycasted scene + dynamic lights + Boss Phase 3 Fury ambient bias
+    // 6.5 Update horror audio tension (accelerated low-HP/boss heartbeat + random metallic/breathing dread)
+    const prox = this.enemies.getHorrorProximity(this.player.state.x, this.player.state.y);
+    this.sound.updateHorrorTension(
+      dt,
+      this.player.state.health,
+      this.player.state.isDead,
+      prox.nearestHeavyDist,
+      prox.bossDist,
+      !this.combat.getDevFlags().godMode
+    );
+
+    // 7. Render 2.5D raycasted scene + tactical flashlight + damaged lights + Boss Phase 3 Fury bias
     this.raycaster.render(
       this.world,
       this.player.state,
@@ -591,7 +602,8 @@ export class GameLoop {
       this.combat.getBillboards(),
       this.combat.particles.pool,
       this.combat.getDynamicLights(),
-      this.combat.bossHudInfo.ambientBias
+      this.combat.bossHudInfo.ambientBias,
+      this.combat.screenFx.flashlightPower
     );
 
     // 8. Render crisp procedural first-person weapon viewmodel

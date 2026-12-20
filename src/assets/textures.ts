@@ -16,7 +16,7 @@ const BAYER_4X4 = [
   15, 7, 13, 5
 ];
 
-const FOG_COLOR = { r: 10, g: 7, b: 12 };
+const FOG_COLOR = { r: 4, g: 3, b: 6 };
 
 function detectLittleEndian(): boolean {
   const buf = new ArrayBuffer(4);
@@ -179,10 +179,10 @@ class PixelPainter {
     const shaded: Uint32Array[] = new Array(LIGHT_LEVELS);
     for (let lvl = 0; lvl < LIGHT_LEVELS; lvl++) {
       const table = new Uint32Array(TEX_SIZE * TEX_SIZE);
-      // Light curve with rich contrast (quadratic blend near pitch dark)
+      // Oppressive sci-fi horror shadow curve (DOOM 3 / Dead Space contrast; emissive cuts through fog)
       const norm = lvl / (LIGHT_LEVELS - 1);
-      const lightFactor = 0.06 + 0.94 * Math.pow(norm, 1.25);
-      const fogBlend = Math.pow(1 - norm, 1.8) * 0.78;
+      const lightFactor = 0.038 + 0.962 * Math.pow(norm, 1.44);
+      const fogBlend = Math.pow(1 - norm, 1.62) * 0.91;
 
       for (let i = 0; i < TEX_SIZE * TEX_SIZE; i++) {
         if (this.alpha[i] === 0) {
@@ -1270,10 +1270,10 @@ function generateCeilTech(isLE: boolean): TextureFrame {
           g = 30;
           b = 36;
         } else {
-          r = 215;
-          g = 230;
-          b = 245;
-          emit = 235;
+          r = 185;
+          g = 198;
+          b = 212;
+          emit = 180;
         }
       } else if ((y & 7) === 0) {
         r *= 0.65;
@@ -1282,6 +1282,199 @@ function generateCeilTech(isLE: boolean): TextureFrame {
       }
 
       p.setPixel(x, y, r, g, b, emit);
+    }
+  }
+  return p.buildFrame();
+}
+
+function cloneFrameToPainter(base: TextureFrame, isLE: boolean): PixelPainter {
+  const p = new PixelPainter(isLE);
+  for (let y = 0; y < 64; y++) {
+    for (let x = 0; x < 64; x++) {
+      const idx = (y << 6) + x;
+      const v = base.raw[idx];
+      if (v === 0) {
+        p.setTransparent(x, y);
+        continue;
+      }
+      const r = isLE ? v & 255 : v >>> 24;
+      const g = isLE ? (v >>> 8) & 255 : (v >>> 16) & 255;
+      const b = isLE ? (v >>> 16) & 255 : (v >>> 8) & 255;
+      p.setPixel(x, y, r, g, b, base.emissive[idx], 0);
+    }
+  }
+  return p;
+}
+
+function stainBloodPixel(p: PixelPainter, x: number, y: number, freshness = 1.0): void {
+  if (x < 0 || x >= 64 || y < 0 || y >= 64) return;
+  const c3 = ((y << 6) + x) * 3;
+  const br = (74 + 92 * freshness) | 0;
+  const bg = (6 + 10 * freshness) | 0;
+  const bb = (9 + 11 * freshness) | 0;
+  const mix = 0.72 + 0.2 * freshness;
+  p.setPixel(
+    x,
+    y,
+    p.rgb[c3] * (1 - mix) + br * mix,
+    p.rgb[c3 + 1] * (1 - mix) + bg * mix,
+    p.rgb[c3 + 2] * (1 - mix) + bb * mix,
+    0,
+    2
+  );
+}
+
+/** Wall variant drenched in arterial splatter, smeared bloody handprint & coagulated base drips */
+function deriveBloodyWallVariant(base: TextureFrame, isLE: boolean, seed: number): TextureFrame {
+  const p = cloneFrameToPainter(base, isLE);
+
+  // Arterial spray clusters + gravity drips
+  const hubs: readonly [number, number, number][] = [
+    [20, 24, 9],
+    [41, 19, 7],
+    [31, 35, 11],
+    [14, 43, 6],
+    [49, 39, 8]
+  ];
+  for (let h = 0; h < hubs.length; h++) {
+    const [cx, cy, rad] = hubs[h];
+    for (let dy = -rad; dy <= rad + 12; dy++) {
+      for (let dx = -rad; dx <= rad; dx++) {
+        const px = cx + dx;
+        const py = cy + dy;
+        if (px < 1 || px > 62 || py < 3 || py > 62) continue;
+        const n = hash2D(px, py, seed + h * 41);
+        const dist = Math.hypot(dx, dy > 0 ? dy * 0.45 : dy);
+        if (dist < rad * (0.48 + n * 0.62)) {
+          stainBloodPixel(p, px, py, dist < rad * 0.38 ? 0.95 : 0.45);
+        }
+      }
+    }
+  }
+
+  // Dragged bloody handprint & 4 finger streaks sliding down panel
+  for (let fy = 0; fy < 16; fy++) {
+    const fade = 1 - fy / 18;
+    for (const fx of [24, 26, 28, 30]) {
+      if (hash2D(fx, 26 + fy, seed + 99) > 0.12) {
+        stainBloodPixel(p, fx, 26 + fy, 0.85 * fade);
+      }
+    }
+  }
+  // Baseboard coagulated blood trim
+  for (let x = 0; x < 64; x++) {
+    const h = 58 - Math.floor(hash2D(x, 1, seed + 333) * 5);
+    for (let y = h; y < 64; y++) {
+      stainBloodPixel(p, x, y, 0.35);
+    }
+  }
+
+  return p.buildFrame();
+}
+
+/** Wall variant ripped open by 4 deep diagonal monster claw gouges with dripping blood */
+function deriveClawGougedVariant(base: TextureFrame, isLE: boolean, seed: number): TextureFrame {
+  const p = cloneFrameToPainter(base, isLE);
+
+  for (let claw = 0; claw < 4; claw++) {
+    const startX = 11 + claw * 9;
+    const startY = 10 + (claw & 1) * 3;
+    const len = 34 + (claw % 2) * 5;
+
+    for (let s = 0; s < len; s++) {
+      const gx = startX + Math.floor(s * 0.62 + Math.sin(s * 0.25) * 1.1);
+      const gy = startY + s;
+      if (gx < 2 || gx > 61 || gy < 4 || gy > 61) continue;
+
+      // Bright torn steel edge highlight above/right, pitch-black ripped gash in center
+      p.setPixel(gx - 1, gy, 145, 150, 158, 0, 2);
+      p.setPixel(gx, gy, 10, 6, 8, 0, 0);
+      p.setPixel(gx + 1, gy, 18, 8, 10, 0, 0);
+      stainBloodPixel(p, gx + 2, gy + 1, 0.8);
+
+      // Dripping blood threads from the claw gash
+      if ((s & 3) === 0) {
+        const dripLen = 3 + Math.floor(hash2D(gx, gy, seed + claw) * 9);
+        for (let d = 1; d <= dripLen; d++) {
+          stainBloodPixel(p, gx, gy + d, Math.max(0.25, 1 - d / dripLen));
+        }
+      }
+    }
+  }
+
+  return p.buildFrame();
+}
+
+const BLOOD_GLYPHS_5X7: Record<string, readonly string[]> = {
+  H: ['10001', '10001', '10001', '11111', '10001', '10001', '10001'],
+  U: ['10001', '10001', '10001', '10001', '10001', '10001', '01110'],
+  Y: ['10001', '10001', '01010', '00100', '00100', '00100', '00100'],
+  E: ['11111', '10000', '10000', '11110', '10000', '10000', '11111'],
+  N: ['10001', '11001', '10101', '10011', '10001', '10001', '10001'],
+  O: ['01110', '10001', '10001', '10001', '10001', '10001', '01110'],
+  M: ['10001', '11011', '10101', '10001', '10001', '10001', '10001'],
+  R: ['11110', '10001', '10001', '11110', '10100', '10010', '10001'],
+  T: ['11111', '00100', '00100', '00100', '00100', '00100', '00100'],
+  S: ['01111', '10000', '10000', '01110', '00001', '00001', '11110']
+};
+
+/** Wall variant with desperate blood-scrawled warning message ("HUYE" / "MUERTE") & drips */
+function deriveBloodWarningVariant(
+  base: TextureFrame,
+  isLE: boolean,
+  word: string,
+  seed: number
+): TextureFrame {
+  const p = deriveBloodyWallVariant(base, isLE, seed);
+  const painter = cloneFrameToPainter(p, isLE);
+
+  const scaleX = 2;
+  const scaleY = 2;
+  const charW = 5 * scaleX + 2;
+  const totalW = word.length * charW - 2;
+  const startX = Math.max(3, ((64 - totalW) >> 1));
+  const startY = 17;
+
+  for (let c = 0; c < word.length; c++) {
+    const glyph = BLOOD_GLYPHS_5X7[word[c]];
+    if (!glyph) continue;
+    const ox = startX + c * charW;
+    const jitterY = (c & 1) === 0 ? 0 : 1;
+
+    for (let gy = 0; gy < 7; gy++) {
+      for (let gx = 0; gx < 5; gx++) {
+        if (glyph[gy][gx] !== '1') continue;
+        for (let sy = 0; sy < scaleY; sy++) {
+          for (let sx = 0; sx < scaleX; sx++) {
+            const px = ox + gx * scaleX + sx;
+            const py = startY + jitterY + gy * scaleY + sy;
+            painter.setPixel(px, py, 196, 14, 18, 35, 2);
+          }
+        }
+        if (gy === 6 && hash2D(ox + gx, gy, seed) > 0.35) {
+          const drip = 3 + Math.floor(hash2D(ox + gx, 99, seed) * 10);
+          for (let d = 1; d <= drip; d++) {
+            stainBloodPixel(painter, ox + gx * scaleX, startY + jitterY + 14 + d, 0.9 - d * 0.06);
+          }
+        }
+      }
+    }
+  }
+
+  return painter.buildFrame();
+}
+
+/** Metal deck floor stained with dragged crimson blood trails & pools */
+function deriveBloodyFloorVariant(base: TextureFrame, isLE: boolean): TextureFrame {
+  const p = cloneFrameToPainter(base, isLE);
+  for (let y = 0; y < 64; y++) {
+    for (let x = 0; x < 64; x++) {
+      const pool = tileFbm(x, y, 16, 4401);
+      const streak = Math.abs(x - 32 + Math.sin(y * 0.14) * 8) < 7;
+      if (pool > 0.56 || (streak && pool > 0.43)) {
+        const fresh = Math.min(1, (pool - 0.4) * 2.2);
+        stainBloodPixel(p, x, y, fresh * 0.75);
+      }
     }
   }
   return p.buildFrame();
@@ -1448,6 +1641,26 @@ export function createProceduralTextureBank(): TextureBank {
   register(TextureId.SECRET_ROCK, 'Hollow Basalt', [deriveSecretVariant(baseFrame(TextureId.VOLCANIC_ROCK), isLittleEndian, { r: 255, g: 150, b: 70 })]);
   register(TextureId.SECRET_BRICK, 'Hollow Brickwork', [deriveSecretVariant(baseFrame(TextureId.HELL_BRICK), isLittleEndian, { r: 255, g: 170, b: 90 })]);
   register(TextureId.SECRET_OBSIDIAN, 'Hollow Obsidian', [deriveSecretVariant(baseFrame(TextureId.OBSIDIAN), isLittleEndian, { r: 255, g: 90, b: 110 })]);
+
+  // Horror Overhaul: Blood-splattered walls, monster claw gouges, blood warnings & stained decks
+  register(TextureId.TECH_WALL_BLOOD, 'Bloodstained Bulkhead', [
+    deriveBloodyWallVariant(baseFrame(TextureId.TECH_WALL), isLittleEndian, 701)
+  ]);
+  register(TextureId.TECH_WALL_CLAWS, 'Claw-Torn Steel Panel', [
+    deriveClawGougedVariant(baseFrame(TextureId.TECH_WALL), isLittleEndian, 809)
+  ]);
+  register(TextureId.WALL_BLOOD_WARNING, 'Blood Warning Bulkhead', [
+    deriveBloodWarningVariant(baseFrame(TextureId.TECH_WALL), isLittleEndian, 'HUYE', 919)
+  ]);
+  register(TextureId.LAB_WALL_BLOOD, 'Bloodstained Cryo Lab', [
+    deriveBloodWarningVariant(baseFrame(TextureId.LAB_WALL), isLittleEndian, 'MUERTE', 1031)
+  ]);
+  register(TextureId.LAB_WALL_CLAWS, 'Claw-Slashed Lab Panel', [
+    deriveClawGougedVariant(baseFrame(TextureId.LAB_WALL), isLittleEndian, 1151)
+  ]);
+  register(TextureId.FLOOR_METAL_BLOOD, 'Blood-Trailed Deck Plate', [
+    deriveBloodyFloorVariant(baseFrame(TextureId.FLOOR_METAL), isLittleEndian)
+  ]);
 
   const byId: (ProceduralTexture | undefined)[] = new Array(MAX_TEXTURE_ID + 1);
   for (const [id, tex] of textures.entries()) {

@@ -1,6 +1,6 @@
 import { Particle25D, ProjectileKind } from '../types';
 
-const MAX_PARTICLES = 420;
+const MAX_PARTICLES = 760;
 
 export class ParticleSystem25D {
   readonly pool: Particle25D[] = [];
@@ -234,43 +234,101 @@ export class ParticleSystem25D {
     this.cursor = 0;
   }
 
-  /** Blood / demon ichor splatter when bullets, chainsaw, plasma or explosions strike an enemy */
+  /** Visceral multi-tone arterial & coagulated blood burst when weapons strike an enemy */
   spawnBloodSplatter(
     x: number,
     y: number,
     z: number,
     colorKind: 'red' | 'violet' | 'green',
-    count = 10
+    count = 14
   ): void {
-    for (let i = 0; i < count; i++) {
+    const actualCount = Math.round(count * 1.45);
+    for (let i = 0; i < actualCount; i++) {
       const ang = Math.random() * Math.PI * 2;
-      const spd = 0.8 + Math.random() * 2.8;
-      const bright = i % 3 === 0;
+      const spd = 0.7 + Math.random() * 3.3;
+      const tone = i % 3;
 
       let col: number;
       let fullBright = false;
       if (colorKind === 'red') {
-        col = bright ? this.pack(220, 26, 26) : this.pack(135, 12, 16);
+        col =
+          tone === 0
+            ? this.pack(205, 16, 20)
+            : tone === 1
+              ? this.pack(132, 7, 11)
+              : this.pack(74, 3, 6);
       } else if (colorKind === 'violet') {
-        col = bright ? this.pack(140, 85, 255) : this.pack(85, 35, 195);
-        fullBright = bright;
+        col =
+          tone === 0
+            ? this.pack(145, 70, 245)
+            : tone === 1
+              ? this.pack(85, 24, 175)
+              : this.pack(48, 10, 96);
+        fullBright = tone === 0;
       } else {
-        col = bright ? this.pack(85, 250, 105) : this.pack(38, 175, 58);
-        fullBright = bright;
+        col =
+          tone === 0
+            ? this.pack(78, 235, 96)
+            : tone === 1
+              ? this.pack(34, 148, 48)
+              : this.pack(18, 82, 26);
+        fullBright = tone === 0;
       }
 
       this.emit(
-        x + (Math.random() - 0.5) * 0.14,
-        y + (Math.random() - 0.5) * 0.14,
-        z + (Math.random() - 0.5) * 0.12,
+        x + (Math.random() - 0.5) * 0.16,
+        y + (Math.random() - 0.5) * 0.16,
+        z + (Math.random() - 0.5) * 0.14,
         Math.cos(ang) * spd,
         Math.sin(ang) * spd,
-        0.5 + Math.random() * 1.9,
-        5.4,
-        0.042 + Math.random() * 0.036,
+        0.45 + Math.random() * 2.1,
+        5.8,
+        0.044 + Math.random() * 0.042,
         col,
         fullBright,
-        0.24 + Math.random() * 0.26
+        0.3 + Math.random() * 0.36
+      );
+    }
+  }
+
+  /** Heavy organic flesh chunks & bone shards when an enemy is gibbed by shotgun, chainsaw, barrel or BFG */
+  spawnGoreGibs(
+    x: number,
+    y: number,
+    z: number,
+    colorKind: 'red' | 'violet' | 'green',
+    chunkCount = 18
+  ): void {
+    this.spawnBloodSplatter(x, y, z, colorKind, 28);
+
+    for (let i = 0; i < chunkCount; i++) {
+      const ang = Math.random() * Math.PI * 2;
+      const spd = 1.4 + Math.random() * 4.4;
+      const isBone = i % 5 === 0;
+
+      let col: number;
+      if (isBone) {
+        col = this.pack(212, 192, 172);
+      } else if (colorKind === 'violet') {
+        col = i & 1 ? this.pack(112, 22, 155) : this.pack(68, 10, 96);
+      } else if (colorKind === 'green') {
+        col = i & 1 ? this.pack(44, 138, 42) : this.pack(96, 26, 28);
+      } else {
+        col = i & 1 ? this.pack(158, 14, 18) : this.pack(92, 6, 9);
+      }
+
+      this.emit(
+        x + (Math.random() - 0.5) * 0.22,
+        y + (Math.random() - 0.5) * 0.22,
+        z + (Math.random() - 0.5) * 0.18,
+        Math.cos(ang) * spd,
+        Math.sin(ang) * spd,
+        1.4 + Math.random() * 3.1,
+        6.4,
+        isBone ? 0.068 : 0.085 + Math.random() * 0.048,
+        col,
+        false,
+        0.75 + Math.random() * 0.55
       );
     }
   }
