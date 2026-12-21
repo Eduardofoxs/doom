@@ -71,8 +71,9 @@ function bootstrapPhobosBreach(): void {
   const world = new World(firstMap);
   world.setSoundEngine(soundEngine);
 
-  const player = new Player(firstMap.spawnX, firstMap.spawnY, firstMap.spawnAngle);
-  const enemies = new EnemyManager(firstMap.enemies);
+  const initialSpawnZ = world.getFloorHeight(firstMap.spawnX, firstMap.spawnY);
+  const player = new Player(firstMap.spawnX, firstMap.spawnY, firstMap.spawnAngle, initialSpawnZ);
+  const enemies = new EnemyManager(firstMap.enemies, firstMap);
   enemies.setSoundEngine(soundEngine);
 
   let gameLoop!: GameLoop;

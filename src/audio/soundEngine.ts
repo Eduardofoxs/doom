@@ -1655,6 +1655,112 @@ export class ProceduralSoundEngine {
     car.stop(t + dur + 0.02);
   }
 
+  /**
+   * Visceral procedural cranial impact SFX for Critical Headshots:
+   * High-impact skull/visor fracture snap + wet FM bone/tissue crunch + sharp critical ping.
+   */
+  playHeadshotCrunch(): void {
+    if (!this.canPlayThrottled('headshot_crit', 50)) return;
+    const g = this.getReadySfxGraph();
+    if (!g) return;
+    const { ctx, out } = g;
+    const t = ctx.currentTime;
+
+    // 1. Sharp bone / helmet visor fracture crack
+    if (this.whiteNoiseBuf) {
+      this.burstNoise(ctx, out, this.whiteNoiseBuf, t, 0.068, 2350, 'bandpass', 0.52, 2.7, true);
+    }
+
+    // 2. Wet visceral cranial squash
+    if (this.brownNoiseBuf) {
+      this.burstNoise(ctx, out, this.brownNoiseBuf, t + 0.008, 0.135, 840, 'lowpass', 0.58, 1.4, true);
+    }
+
+    // 3. FM modulated skull crunch drop (370Hz -> 64Hz)
+    const car = ctx.createOscillator();
+    const mod = ctx.createOscillator();
+    const modGain = ctx.createGain();
+    car.type = 'sawtooth';
+    mod.type = 'square';
+    car.frequency.setValueAtTime(370, t);
+    car.frequency.exponentialRampToValueAtTime(64, t + 0.115);
+    mod.frequency.setValueAtTime(520, t);
+    mod.frequency.exponentialRampToValueAtTime(115, t + 0.115);
+    modGain.gain.setValueAtTime(240, t);
+    modGain.gain.exponentialRampToValueAtTime(18, t + 0.115);
+
+    const crunchEnv = ctx.createGain();
+    crunchEnv.gain.setValueAtTime(0.001, t);
+    crunchEnv.gain.linearRampToValueAtTime(0.36, t + 0.004);
+    crunchEnv.gain.exponentialRampToValueAtTime(0.001, t + 0.12);
+
+    mod.connect(modGain);
+    modGain.connect(car.frequency);
+    if (this.hardDriveCurve) {
+      const shaper = ctx.createWaveShaper();
+      shaper.curve = this.hardDriveCurve;
+      car.connect(shaper);
+      shaper.connect(crunchEnv);
+    } else {
+      car.connect(crunchEnv);
+    }
+    crunchEnv.connect(out);
+    mod.start(t);
+    car.start(t);
+    mod.stop(t + 0.13);
+    car.stop(t + 0.13);
+
+    // 4. Crisp metallic critical confirmation transient
+    this.quickTone(ctx, out, 'triangle', 1480, 1020, t, 0.065, 0.15);
+  }
+
+  /**
+   * Dull heavy armored-boot landing thud when dropping down stairs, ledges or into basements.
+   */
+  playLandingThud(intensity = 0.7): void {
+    if (!this.canPlayThrottled('land_thud', 90)) return;
+    const g = this.getReadySfxGraph();
+    if (!g) return;
+    const { ctx, out } = g;
+    const t = ctx.currentTime;
+    const amp = Math.max(0.18, Math.min(1.0, intensity));
+
+    // Sub-bass floor thud
+    this.quickTone(ctx, out, 'sine', 96, 26, t, 0.135, 0.42 * amp);
+
+    // Filtered low-end boot & armor weight impact
+    if (this.brownNoiseBuf) {
+      this.burstNoise(
+        ctx,
+        out,
+        this.brownNoiseBuf,
+        t,
+        0.115,
+        310 + amp * 120,
+        'lowpass',
+        0.46 * amp,
+        1.2,
+        true
+      );
+    }
+
+    // Subtle metallic tactical harness clink
+    if (this.whiteNoiseBuf && amp > 0.35) {
+      this.burstNoise(
+        ctx,
+        out,
+        this.whiteNoiseBuf,
+        t + 0.012,
+        0.048,
+        1080,
+        'bandpass',
+        0.09 * amp,
+        2.4,
+        false
+      );
+    }
+  }
+
   private synthKick(ctx: AudioContext, bus: GainNode, t: number, peak: number): void {
     const osc = ctx.createOscillator();
     osc.type = 'sine';

@@ -69,6 +69,13 @@ export function buildSettingsViewElement(opts: SettingsViewOptions): HTMLDivElem
     </div>
 
     <div class="pb-sv-toggle-row">
+      <span>INVERTIR EJE Y (MIRA VERTICAL)</span>
+      <button type="button" id="pb-sv-invy" class="pb-sv-crt-btn pb-ui-btn ${s.invertY ? 'pb-on' : ''}">
+        ${s.invertY ? 'INVERTIDO' : 'NORMAL'}
+      </button>
+    </div>
+
+    <div class="pb-sv-toggle-row">
       <span>FILTRO RETRO CRT / SCANLINES</span>
       <button type="button" id="pb-sv-crt" class="pb-sv-crt-btn pb-ui-btn ${s.crtFilter ? 'pb-on' : ''}">
         ${s.crtFilter ? 'ACTIVADO' : 'DESACTIVADO'}
@@ -89,6 +96,7 @@ export function buildSettingsViewElement(opts: SettingsViewOptions): HTMLDivElem
   const resSelect = wrap.querySelector('#pb-sv-res') as HTMLSelectElement;
   const tcsInput = wrap.querySelector('#pb-sv-tcs') as HTMLInputElement;
   const tcsVal = wrap.querySelector('#pb-sv-tcs-val') as HTMLElement;
+  const invYBtn = wrap.querySelector('#pb-sv-invy') as HTMLButtonElement;
   const crtBtn = wrap.querySelector('#pb-sv-crt') as HTMLButtonElement;
   const closeBtn = wrap.querySelector('#pb-sv-close') as HTMLButtonElement;
 
@@ -134,6 +142,14 @@ export function buildSettingsViewElement(opts: SettingsViewOptions): HTMLDivElem
     opts.input.updateSettings({ touchControlsScale: v });
   });
 
+  const toggleInvertY = (): void => {
+    const next = !opts.input.getSettings().invertY;
+    opts.input.updateSettings({ invertY: next });
+    invYBtn.classList.toggle('pb-on', next);
+    invYBtn.textContent = next ? 'INVERTIDO' : 'NORMAL';
+    opts.sound.playUiClick();
+  };
+
   const toggleCrt = (): void => {
     const next = !opts.input.getSettings().crtFilter;
     opts.input.updateSettings({ crtFilter: next });
@@ -143,6 +159,7 @@ export function buildSettingsViewElement(opts: SettingsViewOptions): HTMLDivElem
     opts.sound.playUiClick();
   };
 
+  bindTapOrClick(invYBtn, toggleInvertY);
   bindTapOrClick(crtBtn, toggleCrt);
   bindTapOrClick(closeBtn, () => {
     opts.sound.playUiClick();

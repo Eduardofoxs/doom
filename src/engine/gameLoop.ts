@@ -194,9 +194,10 @@ export class GameLoop {
 
     const firstMap = this.campaign.resetWholeCampaign();
     this.world.loadMap(firstMap);
-    this.player.reset(firstMap.spawnX, firstMap.spawnY, firstMap.spawnAngle);
+    const spawnZ = this.world.getFloorHeight(firstMap.spawnX, firstMap.spawnY);
+    this.player.reset(firstMap.spawnX, firstMap.spawnY, firstMap.spawnAngle, spawnZ);
     this.campaign.saveSectorCheckpoint(this.player.state);
-    this.enemies.reset(firstMap.enemies);
+    this.enemies.reset(firstMap.enemies, firstMap);
     this.combat.reset(firstMap, this.player.state.activeWeaponSlot);
 
     this.persistCampaignSave();
@@ -222,7 +223,7 @@ export class GameLoop {
 
     const targetMap = this.campaign.restoreSavedCampaign(saved, this.player.state);
     this.world.loadMap(targetMap);
-    this.enemies.reset(targetMap.enemies);
+    this.enemies.reset(targetMap.enemies, targetMap);
     this.combat.reset(targetMap, this.player.state.activeWeaponSlot);
 
     this.syncSectorMusic();
@@ -245,7 +246,7 @@ export class GameLoop {
 
     const targetMap = this.campaign.prepareLevelSelectStart(levelIndex, this.player.state);
     this.world.loadMap(targetMap);
-    this.enemies.reset(targetMap.enemies);
+    this.enemies.reset(targetMap.enemies, targetMap);
     this.combat.reset(targetMap, this.player.state.activeWeaponSlot);
 
     this.persistCampaignSave();
@@ -378,9 +379,10 @@ export class GameLoop {
     this.sound.clearTransientSfxTimers();
 
     this.world.reset();
-    this.player.reset(map.spawnX, map.spawnY, map.spawnAngle);
+    const spawnZ = this.world.getFloorHeight(map.spawnX, map.spawnY);
+    this.player.reset(map.spawnX, map.spawnY, map.spawnAngle, spawnZ);
     this.campaign.applyCheckpointToPlayer(this.player.state);
-    this.enemies.reset(map.enemies);
+    this.enemies.reset(map.enemies, map);
     this.combat.reset(map, this.player.state.activeWeaponSlot);
 
     this.input.setGameplayActive(true);
@@ -432,6 +434,10 @@ export class GameLoop {
     if (options?.toBossArena && levelIndex === 3) {
       p.x = 16.0;
       p.y = 9.5;
+      p.z = this.world.getFloorHeight(p.x, p.y);
+      p.vz = 0;
+      p.viewZOffset = 0;
+      p.eyeZ = p.z + 0.5;
       p.angle = Math.PI * 0.5;
       p.velX = 0;
       p.velY = 0;
@@ -439,7 +445,7 @@ export class GameLoop {
     }
 
     this.campaign.saveSectorCheckpoint(p);
-    this.enemies.reset(targetMap.enemies);
+    this.enemies.reset(targetMap.enemies, targetMap);
     this.combat.reset(targetMap, p.activeWeaponSlot);
 
     this.input.setGameplayActive(true);
@@ -516,7 +522,8 @@ export class GameLoop {
           this.player.state.x,
           this.player.state.y,
           this.player.state.angle,
-          this.player.state.keys
+          this.player.state.keys,
+          this.player.state.z
         )
       : null;
 
@@ -529,13 +536,14 @@ export class GameLoop {
       if (inputSnap.spaceHeld) inputSnap.fireHeld = true;
     }
 
-    // 3. Update Player physics, sliding collision & death camera collapse
+    // 3. Update Player physics, stairs/gravity, sliding collision & death camera collapse
     this.player.update(
       dt,
       inputSnap,
       this.world,
       (state) => this.combat.resolveEntityCollisions(state),
-      this.combat.getDevFlags().noclip
+      this.combat.getDevFlags().noclip,
+      (intensity) => this.sound.playLandingThud(intensity)
     );
 
     // 4. Execute interaction if requested ([E], context [Space], or Mobile [USAR])
@@ -544,7 +552,8 @@ export class GameLoop {
         this.player.state.x,
         this.player.state.y,
         this.player.state.angle,
-        this.player.state.keys
+        this.player.state.keys,
+        this.player.state.z
       );
 
       if (res.message) {
@@ -625,7 +634,8 @@ export class GameLoop {
           this.player.state.x,
           this.player.state.y,
           this.player.state.angle,
-          this.player.state.keys
+          this.player.state.keys,
+          this.player.state.z
         )
       : null;
     this.callbacks.onFrameHudSync?.(postFocus);
@@ -661,7 +671,7 @@ export class GameLoop {
     const proceedToNext = (): void => {
       const nextMap = this.campaign.advanceToNextSector(this.player.state);
       this.world.loadMap(nextMap);
-      this.enemies.reset(nextMap.enemies);
+      this.enemies.reset(nextMap.enemies, nextMap);
       this.combat.reset(nextMap, this.player.state.activeWeaponSlot);
       this.pausedForTransition = false;
       this.pendingNextSectorAction = null;

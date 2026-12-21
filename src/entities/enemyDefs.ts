@@ -3,6 +3,7 @@ import {
   EnemyAnimOffset,
   EnemyArchetype,
   EnemyArchetypeSpec,
+  EnemyEntity,
   SpriteId
 } from '../types';
 
@@ -138,4 +139,133 @@ export const ENEMY_SPECS: Record<EnemyArchetype, EnemyArchetypeSpec> = {
 export function getEnemySpriteId(archetype: EnemyArchetype, anim: EnemyAnimOffset): SpriteId {
   const block = ENEMY_SPECS[archetype].spriteBlockIndex;
   return (SpriteId.ENEMY_SPRITE_BASE + block * ENEMY_FRAMES_PER_ARCHETYPE + anim) as SpriteId;
+}
+
+export type EnemyHitZone = 'head' | 'torso' | 'legs' | 'miss';
+
+/**
+ * Zone damage multipliers:
+ * - Head / Weakpoint: 2.2x critical damage (1.6x against Overlord Malakor)
+ * - Torso: 1.0x standard damage
+ * - Legs / Extremities: 0.85x reduced damage
+ */
+export function getHitZoneDamageMultiplier(
+  zone: Exclude<EnemyHitZone, 'miss'>,
+  isBoss: boolean
+): number {
+  switch (zone) {
+    case 'head':
+      return isBoss ? 1.6 : 2.2;
+    case 'torso':
+      return 1.0;
+    case 'legs':
+      return 0.85;
+  }
+}
+
+/**
+ * Classifies a 3D impact at world height `impactZ` and lateral billboard offset `horizPerpOffset`
+ * into an anatomical hit zone ('head' | 'torso' | 'legs' | 'miss') aligned 1:1 with the 64x64
+ * procedural sprites rendered by Raycaster (`u = 0` at sprite bottom `zOffset`, `u = 1` at `zOffset + scale`).
+ */
+export function classifyEnemyHitZone(
+  enemy: EnemyEntity,
+  impactZ: number,
+  horizPerpOffset = 0,
+  generousRadius = false
+): EnemyHitZone {
+  const spec = ENEMY_SPECS[enemy.archetype];
+  const u = (impactZ - enemy.zOffset) / spec.scale;
+  const absPerp = Math.abs(horizPerpOffset);
+  const vPad = generousRadius ? 0.13 : 0;
+  const wPad = generousRadius ? 0.14 : 0;
+
+  switch (enemy.archetype) {
+    case 'spectre': {
+      // Floating spherical horror: shots below u=0.12 fly cleanly underneath its dangling tendrils
+      if (u < 0.12 - vPad || u > 0.88 + vPad) return 'miss';
+      // Central glowing cyclops eye weakpoint (~center-upper bullseye)
+      if (
+        u >= 0.5 - vPad * 0.45 &&
+        u <= 0.75 + vPad * 0.45 &&
+        absPerp <= 0.19 + wPad * 0.5
+      ) {
+        return 'head';
+      }
+      if (u >= 0.29) {
+        return absPerp <= 0.39 + wPad ? 'torso' : 'miss';
+      }
+      return absPerp <= 0.35 + wPad ? 'legs' : 'miss';
+    }
+
+    case 'trooper': {
+      // Drawn height u in [0.00, 0.88]; top ~27% [0.64..0.88] is helmet & corrupted skull
+      if (u < -0.02 - vPad || u > 0.89 + vPad) return 'miss';
+      if (u >= 0.64) {
+        if (absPerp <= 0.21 + wPad) return 'head';
+        if (u < 0.68 && absPerp <= 0.33 + wPad) return 'torso';
+        return 'miss';
+      }
+      if (u >= 0.32) {
+        return absPerp <= 0.35 + wPad ? 'torso' : 'miss';
+      }
+      return absPerp <= 0.33 + wPad ? 'legs' : 'miss';
+    }
+
+    case 'imp': {
+      // Drawn height u in [0.00, 0.89]; top ~27% [0.65..0.89] is horned cranium & glowing eyes
+      if (u < -0.02 - vPad || u > 0.9 + vPad) return 'miss';
+      if (u >= 0.65) {
+        if (absPerp <= 0.22 + wPad) return 'head';
+        if (u < 0.69 && absPerp <= 0.35 + wPad) return 'torso';
+        return 'miss';
+      }
+      if (u >= 0.33) {
+        return absPerp <= 0.36 + wPad ? 'torso' : 'miss';
+      }
+      return absPerp <= 0.34 + wPad ? 'legs' : 'miss';
+    }
+
+    case 'demon': {
+      // Hunched muscular charger: drawn height u in [0.00, 0.79]; top ~28% [0.56..0.79] is horns, eyes & jaws
+      if (u < -0.02 - vPad || u > 0.8 + vPad) return 'miss';
+      if (u >= 0.56) {
+        if (absPerp <= 0.25 + wPad) return 'head';
+        if (u <= 0.7 && absPerp <= 0.4 + wPad) return 'torso';
+        return 'miss';
+      }
+      if (u >= 0.27) {
+        return absPerp <= 0.42 + wPad ? 'torso' : 'miss';
+      }
+      return absPerp <= 0.39 + wPad ? 'legs' : 'miss';
+    }
+
+    case 'hellknight': {
+      // Heavy demon knight: drawn height u in [0.00, 0.96]; top ~26% [0.71..0.96] is horned skull
+      if (u < -0.02 - vPad || u > 0.97 + vPad) return 'miss';
+      if (u >= 0.71) {
+        if (absPerp <= 0.26 + wPad) return 'head';
+        if (u <= 0.76 && absPerp <= 0.44 + wPad) return 'torso';
+        return 'miss';
+      }
+      if (u >= 0.35) {
+        return absPerp <= 0.45 + wPad ? 'torso' : 'miss';
+      }
+      return absPerp <= 0.42 + wPad ? 'legs' : 'miss';
+    }
+
+    case 'overlord': {
+      // Colossal Overlord Malakor (scale 1.68): top ~26.5% [0.72..0.98] is horned crown & 3 blazing eyes
+      if (u < -0.02 - vPad || u > 0.99 + vPad) return 'miss';
+      if (u >= 0.72) {
+        if (absPerp <= 0.44 + wPad) return 'head';
+        if (u <= 0.78 && absPerp <= 0.6 + wPad) return 'torso';
+        return 'miss';
+      }
+      if (u >= 0.36) {
+        return absPerp <= 0.6 + wPad ? 'torso' : 'miss';
+      }
+      return absPerp <= 0.56 + wPad ? 'legs' : 'miss';
+    }
+  }
 }

@@ -1,4 +1,5 @@
-import { Particle25D, ProjectileKind } from '../types';
+import { World } from '../engine/world';
+import { Particle25D, ProjectileKind, TextureId } from '../types';
 
 const MAX_PARTICLES = 760;
 
@@ -28,7 +29,8 @@ export class ParticleSystem25D {
     }
   }
 
-  update(dt: number): void {
+  update(dt: number, world?: World): void {
+    const map = world?.map;
     for (let i = 0; i < MAX_PARTICLES; i++) {
       const p = this.pool[i];
       if (!p.active) continue;
@@ -39,19 +41,58 @@ export class ParticleSystem25D {
         continue;
       }
 
+      const prevX = p.x;
+      const prevY = p.y;
+      const prevZ = p.z;
+
       p.vz -= p.gravity * dt;
       p.x += p.vx * dt;
       p.y += p.vy * dt;
       p.z += p.vz * dt;
 
-      // Floor bounce for metallic sparks & droplets
-      if (p.z < 0.02) {
-        p.z = 0.02;
+      let floorLimit = 0.02;
+      let ceilLimit = 2.6;
+      if (map) {
+        let gx = Math.max(0, Math.min(map.width - 1, p.x | 0));
+        let gy = Math.max(0, Math.min(map.height - 1, p.y | 0));
+        let idx = (gy << map.widthShift) + gx;
+
+        const prevGx = Math.max(0, Math.min(map.width - 1, prevX | 0));
+        const prevGy = Math.max(0, Math.min(map.height - 1, prevY | 0));
+        if (gx !== prevGx || gy !== prevGy) {
+          const hitWall = world
+            ? world.isWallOrClosedDoor(gx, gy)
+            : map.wallGrid[idx] !== TextureId.NONE;
+          const hitStepRiser = map.floorHeightGrid[idx] > prevZ + 0.04;
+          const hitCeilLintel =
+            map.ceilGrid[idx] !== TextureId.NONE && map.ceilHeightGrid[idx] < prevZ - 0.04;
+          if (hitWall || hitStepRiser || hitCeilLintel) {
+            if (gx !== prevGx) p.vx = -p.vx * 0.42;
+            if (gy !== prevGy) p.vy = -p.vy * 0.42;
+            p.x = prevX;
+            p.y = prevY;
+            gx = prevGx;
+            gy = prevGy;
+            idx = (gy << map.widthShift) + gx;
+          }
+        }
+
+        floorLimit = map.floorHeightGrid[idx] + 0.02;
+        if (map.ceilGrid[idx] !== TextureId.NONE) {
+          ceilLimit = map.ceilHeightGrid[idx] - 0.02;
+        } else {
+          ceilLimit = Math.max(map.ceilHeightGrid[idx], map.floorHeightGrid[idx] + 4.0);
+        }
+      }
+
+      // Multi-height floor & indoor ceiling bounce for blood droplets, gibs & sparks
+      if (p.z < floorLimit) {
+        p.z = floorLimit;
         p.vz = -p.vz * 0.42;
         p.vx *= 0.7;
         p.vy *= 0.7;
-      } else if (p.z > 0.98) {
-        p.z = 0.98;
+      } else if (p.z > ceilLimit) {
+        p.z = ceilLimit;
         p.vz = -Math.abs(p.vz) * 0.3;
       }
     }
@@ -121,7 +162,7 @@ export class ParticleSystem25D {
   }
 
   /** Massive fireball + flying embers + toxic droplets + dark smoke on barrel detonation */
-  spawnBarrelExplosion(x: number, y: number): void {
+  spawnBarrelExplosion(x: number, y: number, baseZ = 0): void {
     // 1. Blazing fireball embers & shrapnel
     for (let i = 0; i < 34; i++) {
       const ang = Math.random() * Math.PI * 2;
@@ -138,7 +179,7 @@ export class ParticleSystem25D {
       this.emit(
         x + (Math.random() - 0.5) * 0.25,
         y + (Math.random() - 0.5) * 0.25,
-        0.25 + Math.random() * 0.35,
+        baseZ + 0.25 + Math.random() * 0.35,
         Math.cos(ang) * spd,
         Math.sin(ang) * spd,
         1.2 + Math.random() * 3.2,
@@ -158,7 +199,7 @@ export class ParticleSystem25D {
       this.emit(
         x + (Math.random() - 0.5) * 0.3,
         y + (Math.random() - 0.5) * 0.3,
-        0.35 + Math.random() * 0.3,
+        baseZ + 0.35 + Math.random() * 0.3,
         Math.cos(ang) * spd,
         Math.sin(ang) * spd,
         0.6 + Math.random() * 1.1,

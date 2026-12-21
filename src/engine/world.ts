@@ -17,6 +17,9 @@ const DOOR_SPEED = 2.2;
 const SECRET_SLIDE_SPEED = 1.45;
 const DOOR_HOLD_SECONDS = 4.2;
 
+export const MAX_STEP_HEIGHT = 0.35;
+export const PLAYER_BODY_HEIGHT = 0.72;
+
 const KEY_NAMES_ES: Record<KeyColor, string> = {
   blue: 'AZUL',
   yellow: 'AMARILLA',
@@ -134,12 +137,37 @@ export class World {
     return this.map.name;
   }
 
+  /** Returns floor elevation in world units at world coordinates (x, y) */
+  getFloorHeight(x: number, y: number): number {
+    const gx = x | 0;
+    const gy = y | 0;
+    if (gx < 0 || gx >= this.map.width || gy < 0 || gy >= this.map.height) return 0;
+    return this.map.floorHeightGrid[(gy << this.map.widthShift) + gx];
+  }
+
+  /** Returns ceiling elevation in world units at world coordinates (x, y); open skybox sectors grant sky-high clearance */
+  getCeilHeight(x: number, y: number): number {
+    const gx = x | 0;
+    const gy = y | 0;
+    if (gx < 0 || gx >= this.map.width || gy < 0 || gy >= this.map.height) return 1.0;
+    const idx = (gy << this.map.widthShift) + gx;
+    const cH = this.map.ceilHeightGrid[idx];
+    if (this.map.ceilGrid[idx] === TextureId.NONE) {
+      return Math.max(cH, this.map.floorHeightGrid[idx] + 4.0);
+    }
+    return cH;
+  }
+
   /** Returns active environmental floor hazard at world coordinates, if any */
-  sampleFloorHazard(x: number, y: number): 'lava' | 'acid' | null {
+  sampleFloorHazard(x: number, y: number, actorZ?: number): 'lava' | 'acid' | null {
     const gx = x | 0;
     const gy = y | 0;
     if (gx < 0 || gx >= this.map.width || gy < 0 || gy >= this.map.height) return null;
-    const floor = this.map.floorGrid[(gy << this.map.widthShift) + gx];
+    const idx = (gy << this.map.widthShift) + gx;
+    if (actorZ !== undefined && actorZ > this.map.floorHeightGrid[idx] + 0.14) {
+      return null;
+    }
+    const floor = this.map.floorGrid[idx];
     if (floor === TextureId.LAVA) return 'lava';
     if (floor === TextureId.ACID) return 'acid';
     return null;
@@ -257,8 +285,8 @@ export class World {
     }
   }
 
-  /** Used by Player & Enemy circle-vs-AABB collision solvers */
-  isSolidForBody(gx: number, gy: number): boolean {
+  /** Checks only wall / closed-door solidity regardless of floor/ceiling step difference */
+  isWallOrClosedDoor(gx: number, gy: number): boolean {
     if (gx < 0 || gx >= this.map.width || gy < 0 || gy >= this.map.height) {
       return true;
     }
@@ -270,8 +298,97 @@ export class World {
     if (door) {
       return door.openOffset < 0.76;
     }
-
     return true;
+  }
+
+  /**
+   * Used by Player & Enemy circle-vs-AABB collision solvers.
+   * When `actorZ` is supplied, also enforces max climbable step height (`<= 0.35`),
+   * optional max drop height (so ground enemies patrol balconies cleanly), and vertical headroom!
+   */
+  isSolidForBody(
+    gx: number,
+    gy: number,
+    actorZ?: number,
+    maxStep = MAX_STEP_HEIGHT,
+    clearance = PLAYER_BODY_HEIGHT,
+    maxDrop = 99
+  ): boolean {
+    if (this.isWallOrClosedDoor(gx, gy)) return true;
+    if (actorZ === undefined) return false;
+
+    const idx = (gy << this.map.widthShift) + gx;
+    const fH = this.map.floorHeightGrid[idx];
+    const rawCeil = this.map.ceilHeightGrid[idx];
+    const cH =
+      this.map.ceilGrid[idx] === TextureId.NONE ? Math.max(rawCeil, fH + 4.0) : rawCeil;
+
+    // 1. Block ledges/walls strictly higher than step tolerance (0.35)
+    if (fH - actorZ > maxStep + 0.002) return true;
+    // 2. Optional drop limit for patrolling non-flying enemies
+    if (actorZ - fH > maxDrop + 0.005) return true;
+    // 3. Enforce vertical clearance between floor/actor and ceiling
+    const highestFoot = actorZ > fH ? actorZ : fH;
+    if (cH - fH < clearance || cH - highestFoot < clearance * 0.78) return true;
+
+    return false;
+  }
+
+  /**
+   * Samples the highest supporting floor and lowest ceiling across an actor's circular footprint
+   * (excluding walls and ledges higher than `actorZ + maxStep`), preventing slipping between stair treads.
+   */
+  sampleFootprintVerticalBounds(
+    x: number,
+    y: number,
+    radius: number,
+    actorZ: number,
+    maxStep = MAX_STEP_HEIGHT,
+    clearance = PLAYER_BODY_HEIGHT
+  ): { floorZ: number; ceilZ: number } {
+    const w = this.map.width;
+    const h = this.map.height;
+    const shift = this.map.widthShift;
+    const fGrid = this.map.floorHeightGrid;
+    const cGrid = this.map.ceilHeightGrid;
+    const ceilTexGrid = this.map.ceilGrid;
+
+    const cx = Math.max(0, Math.min(w - 1, x | 0));
+    const cy = Math.max(0, Math.min(h - 1, y | 0));
+    const cIdx = (cy << shift) + cx;
+
+    const cFloor = fGrid[cIdx];
+    const cRawCeil = cGrid[cIdx];
+    let bestFloor = cFloor;
+    let bestCeil =
+      ceilTexGrid[cIdx] === TextureId.NONE ? Math.max(cRawCeil, cFloor + 4.0) : cRawCeil;
+    const inset = radius * 0.68;
+
+    const offsets: readonly [number, number][] = [
+      [inset, inset],
+      [inset, -inset],
+      [-inset, inset],
+      [-inset, -inset]
+    ];
+
+    for (let i = 0; i < 4; i++) {
+      const gx = (x + offsets[i][0]) | 0;
+      const gy = (y + offsets[i][1]) | 0;
+      if (gx < 0 || gx >= w || gy < 0 || gy >= h) continue;
+      if (this.isWallOrClosedDoor(gx, gy)) continue;
+
+      const idx = (gy << shift) + gx;
+      const fH = fGrid[idx];
+      const rawCeil = cGrid[idx];
+      const cH = ceilTexGrid[idx] === TextureId.NONE ? Math.max(rawCeil, fH + 4.0) : rawCeil;
+      if (fH - actorZ > maxStep + 0.004) continue;
+      if (cH - fH < clearance) continue;
+
+      if (fH > bestFloor) bestFloor = fH;
+      if (cH < bestCeil) bestCeil = cH;
+    }
+
+    return { floorZ: bestFloor, ceilZ: bestCeil };
   }
 
   /**
@@ -282,12 +399,14 @@ export class World {
     playerX: number,
     playerY: number,
     angle: number,
-    keys: Record<KeyColor, boolean>
+    keys: Record<KeyColor, boolean>,
+    playerZ?: number
   ): InteractionFocus | null {
     const dirX = Math.cos(angle);
     const dirY = Math.sin(angle);
     const maxReach = 1.85;
     const step = 0.08;
+    const baseZ = playerZ ?? this.getFloorHeight(playerX, playerY);
 
     let lastCheckedIdx = -1;
     for (let d = 0.2; d <= maxReach; d += step) {
@@ -301,8 +420,18 @@ export class World {
       if (idx === lastCheckedIdx) continue;
       lastCheckedIdx = idx;
 
+      const cellFloor = this.map.floorHeightGrid[idx];
       const wall = this.map.wallGrid[idx];
-      if (wall === TextureId.NONE) continue;
+      if (wall === TextureId.NONE) {
+        // High cliff wall (> 0.95m above feet) blocks reach beyond it
+        if (cellFloor - baseZ > 0.95) return null;
+        continue;
+      }
+
+      // Prevent triggering a switch/door on an unreachable upper balcony or deep pit
+      if (Math.abs(cellFloor - baseZ) > 0.85) {
+        return null;
+      }
 
       const door = this.doorGrid[idx];
       if (door) {
@@ -346,9 +475,10 @@ export class World {
     playerX: number,
     playerY: number,
     angle: number,
-    keys: Record<KeyColor, boolean>
+    keys: Record<KeyColor, boolean>,
+    playerZ?: number
   ): InteractionResult {
-    const focus = this.probeFocus(playerX, playerY, angle, keys);
+    const focus = this.probeFocus(playerX, playerY, angle, keys, playerZ);
     if (!focus) {
       return { type: 'none' };
     }

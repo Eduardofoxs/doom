@@ -25,7 +25,7 @@ export interface BossEventHooks {
     speed: number,
     damage: number
   ) => void;
-  onBossExplosionFx: (x: number, y: number, isFinalBlast: boolean) => void;
+  onBossExplosionFx: (x: number, y: number, z: number, isFinalBlast: boolean) => void;
   onBossPhaseRoar?: (phase: BossPhase) => void;
   onToast: (msg: string) => void;
   onBossDefeatedVictory: () => void;
@@ -80,7 +80,8 @@ export class BossController {
     enemies: EnemyManager,
     playerX: number,
     playerY: number,
-    hooks: BossEventHooks
+    hooks: BossEventHooks,
+    sampleFloorZ?: (x: number, y: number) => number
   ): BossHudInfo {
     const boss = enemies.getBoss();
     if (!boss) {
@@ -117,7 +118,7 @@ export class BossController {
             minion.hp = 0;
             minion.aiState = 'DEAD';
             minion.stateTimer = 0;
-            hooks.onBossExplosionFx(minion.x, minion.y, false);
+            hooks.onBossExplosionFx(minion.x, minion.y, minion.floorZ, false);
           }
         }
       }
@@ -127,12 +128,13 @@ export class BossController {
         this.nextExplosionAt += 0.24;
         const ox = boss.x + (Math.random() - 0.5) * 1.5;
         const oy = boss.y + (Math.random() - 0.5) * 1.5;
-        hooks.onBossExplosionFx(ox, oy, false);
+        const oz = sampleFloorZ ? sampleFloorZ(ox, oy) : boss.floorZ;
+        hooks.onBossExplosionFx(ox, oy, oz, false);
       }
 
       if (!this.victoryEmitted && this.deathElapsed >= 3.3) {
         this.victoryEmitted = true;
-        hooks.onBossExplosionFx(boss.x, boss.y, true);
+        hooks.onBossExplosionFx(boss.x, boss.y, boss.floorZ, true);
         hooks.onBossDefeatedVictory();
       }
 
@@ -157,7 +159,7 @@ export class BossController {
       boss.speedScale = 1.34;
       boss.cooldownScale = 0.8;
       boss.windupScale = 1.08;
-      this.summonReinforcements(enemies, playerX, playerY, 2, hooks);
+      this.summonReinforcements(enemies, playerX, playerY, 2, hooks, sampleFloorZ);
       this.summonTimer = 11.5;
       hooks.onBossPhaseRoar?.(2);
       hooks.onToast('⚠ MALAKOR FASE II // INVOCANDO REFUERZOS DE LA BRECHA ⚠');
@@ -168,7 +170,7 @@ export class BossController {
       boss.speedScale = 1.58;
       boss.cooldownScale = 0.62;
       boss.windupScale = 0.84;
-      this.summonReinforcements(enemies, playerX, playerY, 3, hooks);
+      this.summonReinforcements(enemies, playerX, playerY, 3, hooks, sampleFloorZ);
       this.summonTimer = 10.0;
       hooks.onBossPhaseRoar?.(3);
       hooks.onToast('⚠ ¡ALERTA CRÍTICA! MALAKOR EN MODO FURIA ABISAL ⚠');
@@ -180,7 +182,7 @@ export class BossController {
       if (this.summonTimer <= 0) {
         this.summonTimer = this.currentPhase === 3 ? 10.5 : 13.0;
         if (enemies.getActiveSummonCount() < 4) {
-          this.summonReinforcements(enemies, playerX, playerY, 2, hooks);
+          this.summonReinforcements(enemies, playerX, playerY, 2, hooks, sampleFloorZ);
         }
       }
     }
@@ -252,15 +254,17 @@ export class BossController {
     playerX: number,
     playerY: number,
     count: number,
-    hooks: Pick<BossEventHooks, 'onBossExplosionFx'>
+    hooks: Pick<BossEventHooks, 'onBossExplosionFx'>,
+    sampleFloorZ?: (x: number, y: number) => number
   ): void {
     for (let i = 0; i < count; i++) {
       const spot = PORTAL_SUMMON_SPOTS[(this.volleyCounter + i) % PORTAL_SUMMON_SPOTS.length];
       // Pick Imp or Floating Spectre
       const arch: EnemyArchetype = i % 2 === 0 ? 'imp' : 'spectre';
       const ang = Math.atan2(playerY - spot[1], playerX - spot[0]);
-      enemies.spawnSummonedReinforcement(arch, spot[0], spot[1], ang);
-      hooks.onBossExplosionFx(spot[0], spot[1], false);
+      const floorZ = sampleFloorZ ? sampleFloorZ(spot[0], spot[1]) : 0;
+      enemies.spawnSummonedReinforcement(arch, spot[0], spot[1], ang, floorZ);
+      hooks.onBossExplosionFx(spot[0], spot[1], floorZ, false);
     }
   }
 }

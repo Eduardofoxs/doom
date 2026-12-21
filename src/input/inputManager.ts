@@ -22,9 +22,11 @@ export class InputManager {
   private pointerLocked = false;
   private pointerLockRejected = false;
 
-  // Mouse rotation & fallback drag tracking
+  // Mouse rotation & fallback drag tracking (horizontal yaw + vertical pitch)
   private mouseDeltaX = 0;
+  private mouseDeltaY = 0;
   private lastClientX = 0;
+  private lastClientY = 0;
   private isRightMouseDragging = false;
   private isLeftMouseDown = false;
   private leftDragAccumPx = 0;
@@ -37,8 +39,9 @@ export class InputManager {
   private weaponCycleDelta = 0;
   private weaponSlotSelect: number | null = null;
 
-  // Smooth exponential touch look filter
+  // Smooth exponential touch look filter (yaw & pitch)
   private smoothedTouchLookRad = 0;
+  private smoothedTouchPitchDelta = 0;
 
   private settings: ControlSettings;
   private gameplayActive = false;
@@ -111,6 +114,7 @@ export class InputManager {
   clearTransientInputs(): void {
     this.keysDown.clear();
     this.mouseDeltaX = 0;
+    this.mouseDeltaY = 0;
     this.mouseFireHeld = false;
     this.isLeftMouseDown = false;
     this.isRightMouseDragging = false;
@@ -161,26 +165,44 @@ export class InputManager {
       kbStrafe /= kbMag;
     }
 
-    // Keyboard arrow-key backup yaw rotation
+    // Keyboard arrow-key backup yaw & PageUp/PageDown backup pitch
     let kbTurnRad = 0;
     const arrowTurnSpeed = 2.5; // rad/s
     if (this.keysDown.has('ArrowRight')) kbTurnRad += arrowTurnSpeed * dt;
     if (this.keysDown.has('ArrowLeft')) kbTurnRad -= arrowTurnSpeed * dt;
 
-    // 2. Mouse yaw rotation (Pointer Lock OR Right-Click/Drag Fallback)
+    let kbPitchDelta = 0;
+    const kbPitchSpeed = 0.85;
+    if (this.keysDown.has('PageUp')) kbPitchDelta += kbPitchSpeed * dt;
+    if (this.keysDown.has('PageDown')) kbPitchDelta -= kbPitchSpeed * dt;
+
+    const ySign = this.settings.invertY ? 1 : -1;
+
+    // 2. Mouse yaw & vertical pitch (Pointer Lock OR Right-Click/Drag Fallback)
     const mouseRadPerPx = 0.0025 * this.settings.mouseSensitivity;
     const mouseTurnRad = this.mouseDeltaX * mouseRadPerPx;
+    const mousePitchPerPx = 0.00175 * this.settings.mouseSensitivity;
+    const mousePitchDelta = this.mouseDeltaY * mousePitchPerPx * ySign;
     this.mouseDeltaX = 0;
+    this.mouseDeltaY = 0;
 
-    // 3. Touch controls snapshot
+    // 3. Touch controls snapshot (yaw + smoothed vertical pitch)
     const touch = this.touchOverlay.consumeState();
     const touchRadPerPx = 0.0052 * this.settings.touchSensitivity;
     const targetTouchRad = touch.lookDeltaPx * touchRadPerPx;
+    const touchPitchPerPx = 0.0032 * this.settings.touchSensitivity;
+    const targetTouchPitch = touch.lookDeltaPy * touchPitchPerPx * ySign;
 
     const blend = Math.min(1, dt * 42);
     this.smoothedTouchLookRad += (targetTouchRad - this.smoothedTouchLookRad) * blend;
     if (Math.abs(this.smoothedTouchLookRad) < 0.00001) {
       this.smoothedTouchLookRad = 0;
+    }
+
+    const pitchBlend = Math.min(1, dt * 36);
+    this.smoothedTouchPitchDelta += (targetTouchPitch - this.smoothedTouchPitchDelta) * pitchBlend;
+    if (Math.abs(this.smoothedTouchPitchDelta) < 0.00001) {
+      this.smoothedTouchPitchDelta = 0;
     }
 
     // Combine movement vectors (clamped to unit circle)
@@ -200,6 +222,7 @@ export class InputManager {
       moveForward,
       moveStrafe,
       lookDeltaX: mouseTurnRad + kbTurnRad + this.smoothedTouchLookRad,
+      lookDeltaY: mousePitchDelta + kbPitchDelta + this.smoothedTouchPitchDelta,
       sprint: kbSprint || touch.sprint,
       fireHeld: this.mouseFireHeld || kbFireHeld || touch.fireHeld,
       fireJustPressed: this.fireQueued || touch.fireJustPressed,
@@ -287,6 +310,7 @@ export class InputManager {
       }
 
       this.lastClientX = e.clientX;
+      this.lastClientY = e.clientY;
       const locked = document.pointerLockElement === this.canvas;
 
       if (e.button === 2) {
@@ -333,12 +357,16 @@ export class InputManager {
         if (Math.abs(e.movementX) < 600) {
           this.mouseDeltaX += e.movementX;
         }
+        if (Math.abs(e.movementY) < 600) {
+          this.mouseDeltaY += e.movementY;
+        }
         this.lastClientX = e.clientX;
+        this.lastClientY = e.clientY;
         return;
       }
 
       // Automatic Fallback when Pointer Lock is inactive or rejected:
-      // Rotate camera while holding Right-Click OR dragging Left-Click
+      // Rotate camera (yaw + pitch) while holding Right-Click OR dragging Left-Click
       const rightHeld = this.isRightMouseDragging || (e.buttons & 2) !== 0;
       const leftHeld = this.isLeftMouseDown && (e.buttons & 1) !== 0;
 
@@ -347,19 +375,27 @@ export class InputManager {
           typeof e.movementX === 'number' && e.movementX !== 0
             ? e.movementX
             : e.clientX - this.lastClientX;
+        const rawDy =
+          typeof e.movementY === 'number' && e.movementY !== 0
+            ? e.movementY
+            : e.clientY - this.lastClientY;
 
         if (leftHeld) {
-          this.leftDragAccumPx += Math.abs(rawDx);
+          this.leftDragAccumPx += Math.abs(rawDx) + Math.abs(rawDy);
         }
 
         if (rightHeld || this.leftDragAccumPx > 3) {
           if (Math.abs(rawDx) < 600) {
             this.mouseDeltaX += rawDx;
           }
+          if (Math.abs(rawDy) < 600) {
+            this.mouseDeltaY += rawDy;
+          }
         }
       }
 
       this.lastClientX = e.clientX;
+      this.lastClientY = e.clientY;
     });
 
     document.addEventListener('pointerlockchange', () => {
@@ -464,7 +500,8 @@ export class InputManager {
       musicVolume: 0.55,
       sfxVolume: 0.8,
       touchControlsScale: 1.0,
-      crtFilter: false
+      crtFilter: false,
+      invertY: false
     };
     try {
       const raw = localStorage.getItem(STORAGE_KEY);
@@ -497,7 +534,9 @@ export class InputManager {
             ? Math.max(0.75, Math.min(1.3, parsed.touchControlsScale))
             : defaults.touchControlsScale,
         crtFilter:
-          typeof parsed.crtFilter === 'boolean' ? parsed.crtFilter : defaults.crtFilter
+          typeof parsed.crtFilter === 'boolean' ? parsed.crtFilter : defaults.crtFilter,
+        invertY:
+          typeof parsed.invertY === 'boolean' ? parsed.invertY : defaults.invertY
       };
     } catch {
       return defaults;

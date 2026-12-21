@@ -1,12 +1,14 @@
 import { InputSnapshot, PlayerState, WeaponId } from '../types';
-import { World } from './world';
+import { MAX_STEP_HEIGHT, PLAYER_BODY_HEIGHT, World } from './world';
 
 const WALK_SPEED = 3.85;
 const SPRINT_SPEED = 6.15;
 const ACCELERATION = 22.0;
 const FRICTION = 13.5;
+const GRAVITY = 15.8;
 const PLAYER_RADIUS = 0.27;
 const BASE_EYE_Z = 0.5;
+export const MAX_PITCH_SLOPE = 0.46;
 
 const COLLISION_NEIGHBORS: readonly [number, number][] = [
   [1, 0],
@@ -22,20 +24,29 @@ const COLLISION_NEIGHBORS: readonly [number, number][] = [
 export class Player {
   readonly state: PlayerState;
 
-  constructor(spawnX: number, spawnY: number, spawnAngle: number) {
-    this.state = this.createFreshState(spawnX, spawnY, spawnAngle);
+  constructor(spawnX: number, spawnY: number, spawnAngle: number, spawnZ = 0) {
+    this.state = this.createFreshState(spawnX, spawnY, spawnAngle, spawnZ);
   }
 
-  reset(spawnX: number, spawnY: number, spawnAngle: number): void {
-    Object.assign(this.state, this.createFreshState(spawnX, spawnY, spawnAngle));
+  reset(spawnX: number, spawnY: number, spawnAngle: number, spawnZ = 0): void {
+    Object.assign(this.state, this.createFreshState(spawnX, spawnY, spawnAngle, spawnZ));
   }
 
-  private createFreshState(spawnX: number, spawnY: number, spawnAngle: number): PlayerState {
+  private createFreshState(
+    spawnX: number,
+    spawnY: number,
+    spawnAngle: number,
+    spawnZ = 0
+  ): PlayerState {
     return {
       x: spawnX,
       y: spawnY,
-      eyeZ: BASE_EYE_Z,
+      z: spawnZ,
+      vz: 0,
+      viewZOffset: 0,
+      eyeZ: spawnZ + BASE_EYE_Z,
       angle: spawnAngle,
+      pitch: 0,
       velX: 0,
       velY: 0,
       radius: PLAYER_RADIUS,
@@ -86,7 +97,8 @@ export class Player {
     input: InputSnapshot,
     world: World,
     resolveExtraCollisions?: (state: PlayerState) => void,
-    noclip = false
+    noclip = false,
+    onLandImpact?: (intensity: number) => void
   ): void {
     const s = this.state;
 
@@ -99,7 +111,29 @@ export class Player {
       s.y += s.velY * dt;
       this.resolveSlidingCollisions(world);
 
-      s.eyeZ += (0.13 - s.eyeZ) * Math.min(1, dt * 5.2);
+      const bounds = world.sampleFootprintVerticalBounds(
+        s.x,
+        s.y,
+        s.radius,
+        s.z,
+        MAX_STEP_HEIGHT,
+        PLAYER_BODY_HEIGHT
+      );
+      if (s.z > bounds.floorZ + 0.002) {
+        s.vz -= GRAVITY * dt;
+        s.z += s.vz * dt;
+        if (s.z <= bounds.floorZ) {
+          s.z = bounds.floorZ;
+          s.vz = 0;
+        }
+      } else {
+        s.z = bounds.floorZ;
+        s.vz = 0;
+      }
+
+      const deadEyeTarget = Math.min(bounds.ceilZ - 0.1, s.z + 0.13);
+      s.eyeZ += (deadEyeTarget - s.eyeZ) * Math.min(1, dt * 5.2);
+      s.pitch += (-0.12 - s.pitch) * Math.min(1, dt * 3.5);
       s.deathTiltRad += (0.225 - s.deathTiltRad) * Math.min(1, dt * 4.5);
       s.fovBoost *= Math.max(0, 1 - dt * 8);
       s.muzzleFlash = 0;
@@ -114,10 +148,17 @@ export class Player {
       return;
     }
 
-    // 1. Horizontal camera yaw rotation
+    // 1. Horizontal camera yaw & vertical Y-shearing pitch (Freelook)
     s.angle += input.lookDeltaX;
     if (s.angle > Math.PI) s.angle -= Math.PI * 2;
     else if (s.angle < -Math.PI) s.angle += Math.PI * 2;
+
+    if (input.lookDeltaY !== 0) {
+      s.pitch = Math.max(
+        -MAX_PITCH_SLOPE,
+        Math.min(MAX_PITCH_SLOPE, s.pitch + input.lookDeltaY)
+      );
+    }
 
     // 2. Wish velocity in world space
     const cosA = Math.cos(s.angle);
@@ -147,21 +188,71 @@ export class Player {
       }
     }
 
-    // 4. Integrate position & solve smooth sliding wall + entity collisions (bypassed when IDCLIP noclip is active)
+    // 4. Integrate position & solve smooth sliding wall + step/ledge collisions (bypassed when IDCLIP noclip is active)
     s.x += s.velX * dt;
     s.y += s.velY * dt;
+    let ceilLimitZ = 10;
+
     if (noclip) {
       const margin = 0.45;
       s.x = Math.max(margin, Math.min(world.map.width - margin, s.x));
       s.y = Math.max(margin, Math.min(world.map.height - margin, s.y));
+      const noclipFloor = world.getFloorHeight(s.x, s.y);
+      s.z += (noclipFloor - s.z) * Math.min(1, dt * 12);
+      s.vz = 0;
+      s.viewZOffset = 0;
+      ceilLimitZ = Math.max(s.z + 0.65, world.getCeilHeight(s.x, s.y));
     } else {
       resolveExtraCollisions?.(s);
       this.resolveSlidingCollisions(world);
+
+      // 4.5 Vertical stair step-up interpolation & gravity fall into basements/pits
+      const bounds = world.sampleFootprintVerticalBounds(
+        s.x,
+        s.y,
+        s.radius,
+        s.z,
+        MAX_STEP_HEIGHT,
+        PLAYER_BODY_HEIGHT
+      );
+      ceilLimitZ = bounds.ceilZ;
+
+      if (bounds.floorZ > s.z && bounds.floorZ - s.z <= MAX_STEP_HEIGHT + 0.005) {
+        const stepDelta = bounds.floorZ - s.z;
+        s.z = bounds.floorZ;
+        s.vz = 0;
+        // Offset camera downward by -stepDelta and glide smoothly up to 0
+        s.viewZOffset = Math.max(-0.42, s.viewZOffset - stepDelta);
+      } else if (s.z > bounds.floorZ + 0.001) {
+        s.vz -= GRAVITY * dt;
+        s.z += s.vz * dt;
+        if (s.z + PLAYER_BODY_HEIGHT > bounds.ceilZ) {
+          s.z = Math.max(bounds.floorZ, bounds.ceilZ - PLAYER_BODY_HEIGHT);
+          if (s.vz > 0) s.vz = 0;
+        }
+        if (s.z <= bounds.floorZ) {
+          const impactSpeed = -s.vz;
+          s.z = bounds.floorZ;
+          s.vz = 0;
+          if (impactSpeed > 1.95) {
+            const normImpact = Math.min(1, (impactSpeed - 1.65) / 6.0);
+            s.viewZOffset = Math.max(-0.22, s.viewZOffset - normImpact * 0.12);
+            onLandImpact?.(normImpact);
+          }
+        }
+      } else {
+        s.z = bounds.floorZ;
+        s.vz = 0;
+      }
+
+      s.viewZOffset *= Math.max(0, 1 - dt * 15.5);
+      if (Math.abs(s.viewZOffset) < 0.0005) s.viewZOffset = 0;
     }
 
     // 5. Head-bob & dynamic sprint FOV feedback
     const groundSpeed = Math.hypot(s.velX, s.velY);
-    if (groundSpeed > 0.22) {
+    const isGrounded = Math.abs(s.vz) < 0.05;
+    if (groundSpeed > 0.22 && isGrounded) {
       const freq = s.isSprinting ? 13.6 : 9.8;
       s.bobPhase = (s.bobPhase + dt * freq) % (Math.PI * 2);
       const targetAmp =
@@ -171,7 +262,9 @@ export class Player {
       s.bobAmplitude *= Math.max(0, 1 - dt * 12);
       if (s.bobAmplitude < 0.0005) s.bobAmplitude = 0;
     }
-    s.eyeZ = BASE_EYE_Z + Math.sin(s.bobPhase) * s.bobAmplitude;
+
+    const rawEyeZ = s.z + BASE_EYE_Z + s.viewZOffset + Math.sin(s.bobPhase) * s.bobAmplitude;
+    s.eyeZ = Math.max(s.z + 0.14, Math.min(ceilLimitZ - 0.1, rawEyeZ));
 
     const targetFovBoost = s.isSprinting && groundSpeed > WALK_SPEED * 0.85 ? 0.065 : 0;
     s.fovBoost += (targetFovBoost - s.fovBoost) * Math.min(1, dt * 10);
@@ -188,7 +281,7 @@ export class Player {
       const cellX = s.x | 0;
       const cellY = s.y | 0;
 
-      if (world.isSolidForBody(cellX, cellY)) {
+      if (world.isSolidForBody(cellX, cellY, s.z, MAX_STEP_HEIGHT, PLAYER_BODY_HEIGHT)) {
         const dx = s.x - (cellX + 0.5);
         const dy = s.y - (cellY + 0.5);
         if (Math.abs(dx) > Math.abs(dy)) {
@@ -204,7 +297,7 @@ export class Player {
         const tx = cellX + COLLISION_NEIGHBORS[i][0];
         const ty = cellY + COLLISION_NEIGHBORS[i][1];
 
-        if (!world.isSolidForBody(tx, ty)) continue;
+        if (!world.isSolidForBody(tx, ty, s.z, MAX_STEP_HEIGHT, PLAYER_BODY_HEIGHT)) continue;
 
         const closestX = s.x < tx ? tx : s.x > tx + 1 ? tx + 1 : s.x;
         const closestY = s.y < ty ? ty : s.y > ty + 1 ? ty + 1 : s.y;

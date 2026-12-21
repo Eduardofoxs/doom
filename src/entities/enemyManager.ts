@@ -1,5 +1,5 @@
 import { ProceduralSoundEngine } from '../audio/soundEngine';
-import { World } from '../engine/world';
+import { MAX_STEP_HEIGHT, World } from '../engine/world';
 import {
   BarrelEntity,
   BillboardSprite,
@@ -7,7 +7,9 @@ import {
   DynamicLight,
   EnemyAnimOffset,
   EnemyArchetype,
+  EnemyArchetypeSpec,
   EnemyEntity,
+  LevelMap,
   MapEnemySpawn,
   PickupKind,
   PlayerState,
@@ -60,7 +62,7 @@ export interface EnemyAttackCallbacks {
     z: number,
     color: 'red' | 'violet' | 'green'
   ) => void;
-  onDropPickup: (x: number, y: number, kind: PickupKind) => void;
+  onDropPickup: (x: number, y: number, kind: PickupKind, floorZ?: number) => void;
 }
 
 export class EnemyManager {
@@ -73,9 +75,10 @@ export class EnemyManager {
   private sound: ProceduralSoundEngine | null = null;
   private listenerX = 0;
   private listenerY = 0;
+  private listenerZ = 0;
 
-  constructor(spawns: readonly MapEnemySpawn[]) {
-    this.reset(spawns);
+  constructor(spawns: readonly MapEnemySpawn[], map?: LevelMap) {
+    this.reset(spawns, map);
   }
 
   setDifficulty(profile: DifficultyProfile): void {
@@ -86,7 +89,7 @@ export class EnemyManager {
     this.sound = sound;
   }
 
-  reset(spawns: readonly MapEnemySpawn[]): void {
+  reset(spawns: readonly MapEnemySpawn[], map?: LevelMap): void {
     this.enemies.length = 0;
     this.byId.clear();
     this.baseEnemyTotal = spawns.length;
@@ -95,7 +98,13 @@ export class EnemyManager {
 
     for (let i = 0; i < spawns.length; i++) {
       const sp = spawns[i];
-      this.createEnemyEntity(sp.archetype, sp.x, sp.y, sp.angle ?? Math.PI, false);
+      let floorZ = 0;
+      if (map && map.floorHeightGrid) {
+        const gx = Math.max(0, Math.min(map.width - 1, sp.x | 0));
+        const gy = Math.max(0, Math.min(map.height - 1, sp.y | 0));
+        floorZ = map.floorHeightGrid[(gy << map.widthShift) + gx] ?? 0;
+      }
+      this.createEnemyEntity(sp.archetype, sp.x, sp.y, sp.angle ?? Math.PI, false, floorZ);
     }
   }
 
@@ -104,9 +113,10 @@ export class EnemyManager {
     archetype: EnemyArchetype,
     x: number,
     y: number,
-    angle: number
+    angle: number,
+    floorZ = 0
   ): EnemyEntity {
-    const entity = this.createEnemyEntity(archetype, x, y, angle, true);
+    const entity = this.createEnemyEntity(archetype, x, y, angle, true, floorZ);
     entity.aiState = 'CHASE';
     entity.attackCooldown = 0.45;
     return entity;
@@ -117,7 +127,8 @@ export class EnemyManager {
     x: number,
     y: number,
     angle: number,
-    summoned: boolean
+    summoned: boolean,
+    floorZ = 0
   ): EnemyEntity {
     const id = this.nextId++;
     const spec = ENEMY_SPECS[archetype];
@@ -126,7 +137,9 @@ export class EnemyManager {
       archetype,
       x,
       y,
-      zOffset: spec.floating ? 0.15 : 0,
+      zOffset: floorZ + (spec.floating ? 0.15 : 0),
+      floorZ,
+      vz: 0,
       velX: 0,
       velY: 0,
       angle,
@@ -331,7 +344,7 @@ export class EnemyManager {
       }
 
       if (spec.dropsPickup) {
-        callbacks.onDropPickup(enemy.x, enemy.y, spec.dropsPickup);
+        callbacks.onDropPickup(enemy.x, enemy.y, spec.dropsPickup, enemy.floorZ);
       }
       const deathDist = Math.hypot(enemy.x - this.listenerX, enemy.y - this.listenerY);
       this.sound?.playEnemyDeath(enemy.archetype, deathDist, Boolean(enemy.gibbed));
@@ -363,6 +376,11 @@ export class EnemyManager {
     for (let i = 0; i < this.enemies.length; i++) {
       const e = this.enemies[i];
       if (e.aiState === 'DEAD') continue;
+
+      const spec = ENEMY_SPECS[e.archetype];
+      if (player.z > e.zOffset + spec.scale - 0.06 || e.zOffset > player.z + 0.72) {
+        continue;
+      }
 
       const minDist = player.radius + e.radius;
       const dx = player.x - e.x;
@@ -400,6 +418,7 @@ export class EnemyManager {
   ): void {
     this.listenerX = player.x;
     this.listenerY = player.y;
+    this.listenerZ = player.z;
 
     for (let i = 0; i < this.enemies.length; i++) {
       const e = this.enemies[i];
@@ -415,14 +434,6 @@ export class EnemyManager {
         e.attackCooldown = Math.max(0, e.attackCooldown - dt);
       }
 
-      if (spec.floating) {
-        if (e.aiState === 'DEAD') {
-          e.zOffset = Math.max(0, e.zOffset - dt * 0.55);
-        } else {
-          e.zOffset = 0.14 + Math.sin(elapsedSeconds * 2.6 + e.aiSeed) * 0.065;
-        }
-      }
-
       if (e.aiState === 'DEAD') {
         e.stateTimer += dt;
         if (Math.abs(e.velX) > 0.01 || Math.abs(e.velY) > 0.01) {
@@ -433,12 +444,14 @@ export class EnemyManager {
           e.velY *= damp;
           this.resolveEnemyWallCollisions(e, world);
         }
+        this.syncEnemyVerticalState(e, spec, dt, elapsedSeconds, world);
         continue;
       }
 
       if (e.aiState === 'PAIN') {
         e.stateTimer -= dt;
         this.applyKnockbackAndSlide(e, dt, player, barrels, world);
+        this.syncEnemyVerticalState(e, spec, dt, elapsedSeconds, world);
         if (e.stateTimer <= 0) {
           e.aiState = 'CHASE';
           e.stateTimer = 0;
@@ -451,6 +464,7 @@ export class EnemyManager {
 
       if (e.aiState === 'IDLE') {
         this.applyKnockbackAndSlide(e, dt, player, barrels, world);
+        this.syncEnemyVerticalState(e, spec, dt, elapsedSeconds, world);
         if (player.isDead) continue;
 
         e.losCheckCooldown -= dt;
@@ -465,7 +479,8 @@ export class EnemyManager {
             const toPlayerAngle = Math.atan2(dy, dx);
             const angleDiff = Math.abs(this.normalizeAngle(toPlayerAngle - e.angle));
             if (e.isBoss || distSq < 9.0 || angleDiff < 1.85) {
-              if (this.hasLineOfSight(e.x, e.y, player.x, player.y, world)) {
+              const myEyeZ = e.zOffset + spec.scale * 0.72;
+              if (this.hasLineOfSight(e.x, e.y, player.x, player.y, world, myEyeZ, player.eyeZ)) {
                 e.aiState = 'ALERT';
                 e.stateTimer = e.isBoss ? 0.28 : 0.18;
                 e.angle = toPlayerAngle;
@@ -479,6 +494,7 @@ export class EnemyManager {
 
       if (e.aiState === 'ALERT') {
         e.stateTimer -= dt;
+        this.syncEnemyVerticalState(e, spec, dt, elapsedSeconds, world);
         if (target) {
           e.angle = Math.atan2(target.y - e.y, target.x - e.x);
         }
@@ -492,6 +508,7 @@ export class EnemyManager {
 
       if (!target) {
         e.aiState = 'IDLE';
+        this.syncEnemyVerticalState(e, spec, dt, elapsedSeconds, world);
         continue;
       }
 
@@ -512,6 +529,7 @@ export class EnemyManager {
           e.velY *= Math.max(0, 1 - dt * 10);
         }
         this.applyKnockbackAndSlide(e, dt, player, barrels, world);
+        this.syncEnemyVerticalState(e, spec, dt, elapsedSeconds, world);
 
         if (!e.attackDidFire && e.stateTimer >= effWindup) {
           e.attackDidFire = true;
@@ -527,13 +545,31 @@ export class EnemyManager {
         continue;
       }
 
+      const targetMidZ =
+        target.kind === 'player'
+          ? player.z + 0.38
+          : target.enemy.zOffset + ENEMY_SPECS[target.enemy.archetype].scale * 0.5;
+      const myMidZ = e.zOffset + spec.scale * 0.5;
+      const verticalReachOk = Math.abs(targetMidZ - myMidZ) <= (e.isBoss ? 1.2 : 0.65);
+
       // --- STATE: CHASE ---
       e.angle = angleToTarget;
 
-      const inMelee = spec.meleeRange > 0 && dist <= spec.meleeRange;
-      const inRanged = dist <= spec.attackRange && e.attackCooldown <= 0;
+      const inMelee = spec.meleeRange > 0 && dist <= spec.meleeRange && verticalReachOk;
+      const inRanged = spec.attackRange > spec.meleeRange && dist <= spec.attackRange && e.attackCooldown <= 0;
 
-      if ((inMelee || inRanged) && this.hasLineOfSight(e.x, e.y, target.x, target.y, world)) {
+      if (
+        (inMelee || inRanged) &&
+        this.hasLineOfSight(
+          e.x,
+          e.y,
+          target.x,
+          target.y,
+          world,
+          e.zOffset + spec.scale * 0.68,
+          targetMidZ
+        )
+      ) {
         if (inMelee || e.isBoss || Math.random() < 0.85) {
           e.aiState = 'ATTACK';
           e.stateTimer = 0;
@@ -602,8 +638,65 @@ export class EnemyManager {
       e.velY += (wishVY - e.velY) * blend;
 
       this.applyKnockbackAndSlide(e, dt, player, barrels, world);
+      this.syncEnemyVerticalState(e, spec, dt, elapsedSeconds, world);
       e.walkCycle = (e.walkCycle + dt * effSpeed * 2.4) % 1;
     }
+  }
+
+  private syncEnemyVerticalState(
+    e: EnemyEntity,
+    spec: EnemyArchetypeSpec,
+    dt: number,
+    elapsedSeconds: number,
+    world: World
+  ): void {
+    const maxStep = spec.floating ? 1.65 : MAX_STEP_HEIGHT;
+    const clearance = Math.min(0.75, spec.scale * 0.82);
+    const bounds = world.sampleFootprintVerticalBounds(
+      e.x,
+      e.y,
+      e.radius * 0.72,
+      e.floorZ,
+      maxStep,
+      clearance
+    );
+    const cellFloor = bounds.floorZ;
+    const cellCeil = bounds.ceilZ;
+
+    if (spec.floating) {
+      e.floorZ = cellFloor;
+      if (e.aiState === 'DEAD') {
+        e.vz -= 12.5 * dt;
+        e.zOffset = Math.max(cellFloor, e.zOffset + e.vz * dt);
+        if (e.zOffset <= cellFloor) e.vz = 0;
+      } else {
+        const desiredHover = Math.min(
+          cellCeil - spec.scale - 0.04,
+          cellFloor + 0.14 + Math.sin(elapsedSeconds * 2.6 + e.aiSeed) * 0.065
+        );
+        const clampedHover = Math.max(cellFloor + 0.04, desiredHover);
+        e.zOffset += (clampedHover - e.zOffset) * Math.min(1, dt * 8.5);
+        e.vz = 0;
+      }
+      return;
+    }
+
+    if (cellFloor > e.floorZ && cellFloor - e.floorZ <= MAX_STEP_HEIGHT + 0.008) {
+      e.floorZ += (cellFloor - e.floorZ) * Math.min(1, dt * 16);
+      if (cellFloor - e.floorZ < 0.002) e.floorZ = cellFloor;
+      e.vz = 0;
+    } else if (e.floorZ > cellFloor + 0.001) {
+      e.vz -= 15.8 * dt;
+      e.floorZ += e.vz * dt;
+      if (e.floorZ <= cellFloor) {
+        e.floorZ = cellFloor;
+        e.vz = 0;
+      }
+    } else {
+      e.floorZ = cellFloor;
+      e.vz = 0;
+    }
+    e.zOffset = e.floorZ;
   }
 
   appendRenderEntities(
@@ -669,7 +762,7 @@ export class EnemyManager {
         outBillboards.push({
           x: e.x - (toCamX / camD) * 0.025,
           y: e.y - (toCamY / camD) * 0.025,
-          zOffset: 0,
+          zOffset: e.floorZ,
           scale: poolGrow * (e.isBoss ? 1.55 : e.gibbed ? 1.08 : 0.88),
           spriteId: SpriteId.GORE_BLOOD_POOL,
           fullBright: false,
@@ -681,7 +774,7 @@ export class EnemyManager {
       outBillboards.push({
         x: e.x,
         y: e.y,
-        zOffset: useGibSprite ? 0 : e.zOffset,
+        zOffset: useGibSprite ? e.floorZ : e.zOffset,
         scale: useGibSprite ? spec.scale * 0.88 : spec.scale,
         spriteId: useGibSprite
           ? SpriteId.GORE_GIB_PILE
@@ -692,12 +785,23 @@ export class EnemyManager {
     }
   }
 
-  /** Fast DDA line-of-sight check respecting all door types (normal, keycard, secret) */
-  hasLineOfSight(x0: number, y0: number, x1: number, y1: number, world: World): boolean {
+  /** Fast 3D DDA line-of-sight check respecting doors, raised floor ledges, and ceiling lintels */
+  hasLineOfSight(
+    x0: number,
+    y0: number,
+    x1: number,
+    y1: number,
+    world: World,
+    z0?: number,
+    z1?: number
+  ): boolean {
     const dx = x1 - x0;
     const dy = y1 - y0;
     const maxDist = Math.hypot(dx, dy);
     if (maxDist < 0.05) return true;
+
+    const startZ = z0 ?? world.getFloorHeight(x0, y0) + 0.52;
+    const endZ = z1 ?? world.getFloorHeight(x1, y1) + 0.48;
 
     const rayDirX = dx / maxDist;
     const rayDirY = dy / maxDist;
@@ -716,6 +820,10 @@ export class EnemyManager {
 
     const stepY = rayDirY < 0 ? -1 : 1;
     let sideDistY = (rayDirY < 0 ? y0 - mapY : mapY + 1.0 - y0) * deltaDistY;
+
+    let prevIdx =
+      ((mapY < 0 ? 0 : mapY >= map.height ? map.height - 1 : mapY) << map.widthShift) +
+      (mapX < 0 ? 0 : mapX >= map.width ? map.width - 1 : mapX);
 
     for (let step = 0; step < 56; step++) {
       if (mapX === targetMapX && mapY === targetMapY) return true;
@@ -739,6 +847,21 @@ export class EnemyManager {
       }
 
       const idx = (mapY << map.widthShift) + mapX;
+
+      // Check 3D vertical portal aperture between prevIdx and idx
+      const frac = dist / maxDist;
+      const rayZ = startZ + (endZ - startZ) * frac;
+      const openBottom = Math.max(map.floorHeightGrid[prevIdx], map.floorHeightGrid[idx]);
+      const bothSky =
+        map.ceilGrid[prevIdx] === TextureId.NONE && map.ceilGrid[idx] === TextureId.NONE;
+      const openTop = bothSky
+        ? 99
+        : Math.min(map.ceilHeightGrid[prevIdx], map.ceilHeightGrid[idx]);
+      if (rayZ <= openBottom + 0.02 || rayZ >= openTop - 0.02) {
+        return false;
+      }
+
+      prevIdx = idx;
       const wall = map.wallGrid[idx];
       if (wall === TextureId.NONE || wall === TextureId.GRATE_WALL) continue;
 
@@ -765,7 +888,14 @@ export class EnemyManager {
     const projSpeedMult = 0.92 + 0.08 * this.difficulty.enemySpeedMult;
     const distToListener = Math.hypot(e.x - this.listenerX, e.y - this.listenerY);
 
-    if (spec.meleeRange > 0 && dist <= spec.meleeRange + 0.32) {
+    const targetZ =
+      target.kind === 'player'
+        ? this.listenerZ + 0.38
+        : target.enemy.zOffset + ENEMY_SPECS[target.enemy.archetype].scale * 0.5;
+    const myZ = e.zOffset + spec.scale * 0.5;
+    const canMeleeZ = Math.abs(targetZ - myZ) <= (e.isBoss ? 1.2 : 0.68);
+
+    if (spec.meleeRange > 0 && dist <= spec.meleeRange + 0.32 && canMeleeZ) {
       this.sound?.playEnemyAttack(e.archetype, distToListener, true);
       const meleeDmg = Math.max(1, Math.round(spec.meleeDamage * dmgMult));
       if (target.kind === 'player') {
@@ -859,12 +989,21 @@ export class EnemyManager {
     }
   }
 
+  private isBlockedForEnemy(e: EnemyEntity, gx: number, gy: number, world: World): boolean {
+    const spec = ENEMY_SPECS[e.archetype];
+    const maxStep = spec.floating ? 1.65 : 0.35;
+    const maxDrop =
+      spec.floating || e.aiState === 'PAIN' || e.aiState === 'DEAD' ? 99 : 0.56;
+    const clearance = Math.min(0.75, spec.scale * 0.82);
+    return world.isSolidForBody(gx, gy, e.floorZ, maxStep, clearance, maxDrop);
+  }
+
   private steerAroundCorners(e: EnemyEntity, desiredAngle: number, world: World): number {
     const probeDist = e.radius + 0.62;
     const fx = e.x + Math.cos(desiredAngle) * probeDist;
     const fy = e.y + Math.sin(desiredAngle) * probeDist;
 
-    if (!world.isSolidForBody(fx | 0, fy | 0)) {
+    if (!this.isBlockedForEnemy(e, fx | 0, fy | 0, world)) {
       return desiredAngle;
     }
 
@@ -872,7 +1011,7 @@ export class EnemyManager {
       const candidate = desiredAngle + WHISKER_ANGLES[i];
       const wx = e.x + Math.cos(candidate) * probeDist;
       const wy = e.y + Math.sin(candidate) * probeDist;
-      if (!world.isSolidForBody(wx | 0, wy | 0)) {
+      if (!this.isBlockedForEnemy(e, wx | 0, wy | 0, world)) {
         return candidate;
       }
     }
@@ -890,9 +1029,11 @@ export class EnemyManager {
     e.x += e.velX * dt;
     e.y += e.velY * dt;
 
+    const enemyHeight = ENEMY_SPECS[e.archetype].scale;
     for (let i = 0; i < barrels.length; i++) {
       const b = barrels[i];
       if (b.status !== 'intact' && b.status !== 'detonating') continue;
+      if (e.zOffset > b.z + 0.76 || b.z > e.zOffset + enemyHeight) continue;
       const minDist = e.radius + b.radius;
       const dx = e.x - b.x;
       const dy = e.y - b.y;
@@ -905,7 +1046,7 @@ export class EnemyManager {
       }
     }
 
-    if (!player.isDead) {
+    if (!player.isDead && Math.abs(player.z - e.zOffset) <= 0.72) {
       const minP = e.radius + player.radius;
       const pdx = e.x - player.x;
       const pdy = e.y - player.y;
@@ -929,10 +1070,22 @@ export class EnemyManager {
       const cellX = e.x | 0;
       const cellY = e.y | 0;
 
+      if (this.isBlockedForEnemy(e, cellX, cellY, world)) {
+        const dx = e.x - (cellX + 0.5);
+        const dy = e.y - (cellY + 0.5);
+        if (Math.abs(dx) > Math.abs(dy)) {
+          e.x = dx > 0 ? cellX + 1 + r : cellX - r;
+          e.velX = 0;
+        } else {
+          e.y = dy > 0 ? cellY + 1 + r : cellY - r;
+          e.velY = 0;
+        }
+      }
+
       for (let i = 0; i < COLLISION_NEIGHBORS.length; i++) {
         const tx = cellX + COLLISION_NEIGHBORS[i][0];
         const ty = cellY + COLLISION_NEIGHBORS[i][1];
-        if (!world.isSolidForBody(tx, ty)) continue;
+        if (!this.isBlockedForEnemy(e, tx, ty, world)) continue;
 
         const closestX = e.x < tx ? tx : e.x > tx + 1 ? tx + 1 : e.x;
         const closestY = e.y < ty ? ty : e.y > ty + 1 ? ty + 1 : e.y;

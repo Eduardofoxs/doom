@@ -168,14 +168,15 @@ export class FirstPersonWeaponRenderer {
       vibY = Math.cos(elapsedSeconds * 63) * 1.8 * scale * 0.4;
     }
 
-    // Recoil kick + smooth weapon lower/raise offset
+    // Recoil kick + smooth weapon lower/raise offset + subtle Freelook vertical pitch parallax
     const recoilPx = wpn.recoil * 16 * scale * 0.5;
     const switchDropPx = wpn.switchOffset * drawH * 0.95;
+    const pitchSwayPx = Math.max(-6, Math.min(7, -player.pitch * 13)) * scale * 0.4;
 
     const destX = Math.round((screenW - drawW) * 0.5 + bobX + vibX);
-    // Extra +12px bleed below bottom edge so recoil/bob never exposes floating bottom cutoff
+    // Extra +15px bleed below bottom edge so recoil/bob/pitch never exposes floating bottom cutoff
     const destY = Math.round(
-      screenH - drawH + 10 * scale * 0.4 + bobY + vibY + recoilPx + switchDropPx
+      screenH - drawH + 15 * scale * 0.4 + bobY + vibY + recoilPx + switchDropPx + pitchSwayPx
     );
 
     ctx.imageSmoothingEnabled = false;

@@ -50,6 +50,7 @@ export class HudController {
   private readonly toastEl: HTMLDivElement;
   private readonly crosshairEl: HTMLDivElement;
   private readonly hitmarkerEl: HTMLDivElement;
+  private readonly headshotTagEl: HTMLDivElement;
   private readonly vignetteEl: HTMLDivElement;
   private readonly veinsEl: HTMLDivElement;
   private readonly visorCanvas: HTMLCanvasElement;
@@ -103,6 +104,8 @@ export class HudController {
   private lastUnlockedMask = -1;
   private lastFxCss = '';
   private lastHitmarkerVisible = false;
+  private lastHitmarkerCrit = false;
+  private lastHeadshotVisible = false;
   private lastDeathVisible = false;
   private lastFocusHtml = '';
   private lastHazardStr = '';
@@ -214,6 +217,10 @@ export class HudController {
     this.hitmarkerEl = document.createElement('div');
     this.hitmarkerEl.className = 'pb-hitmarker';
 
+    this.headshotTagEl = document.createElement('div');
+    this.headshotTagEl.className = 'pb-headshot-tag';
+    this.headshotTagEl.textContent = '☠ HEADSHOT';
+
     this.focusPromptEl = document.createElement('div');
     this.focusPromptEl.className = 'pb-focus-prompt pb-hidden-el';
 
@@ -237,7 +244,7 @@ export class HudController {
     this.promptEl.className = 'pb-prompt';
     this.promptEl.innerHTML =
       '<strong>Clic en el juego para capturar ratón · ESC para Pausa</strong>' +
-      '<span>WASD Mover · Clic Izq / F Disparar · E / Espacio Interactuar · Tab Automapa · 1–6 Armas</span>';
+      '<span>WASD Mover · Ratón Mirar 3D · Clic Izq / F Disparar · E / Espacio Interactuar · Tab Mapa · 1–6 Armas</span>';
 
     // Dramatic 0 HP Death Screen
     this.deathOverlayEl = document.createElement('div');
@@ -346,6 +353,7 @@ export class HudController {
       this.bossBarWrapEl,
       this.crosshairEl,
       this.hitmarkerEl,
+      this.headshotTagEl,
       this.focusPromptEl,
       this.hazardBadgeEl,
       this.terminalCardEl,
@@ -619,11 +627,22 @@ export class HudController {
       this.hazardBadgeEl.classList.toggle('pb-hidden-el', !hazStr);
     }
 
-    // 6. Hitmarker visibility
+    // 6. Hitmarker & Critical Headshot indicator visibility
     const showHit = fx.hitmarkerTimer > 0 && !p.isDead;
+    const isCrit = showHit && fx.hitmarkerCrit;
     if (showHit !== this.lastHitmarkerVisible) {
       this.lastHitmarkerVisible = showHit;
       this.hitmarkerEl.classList.toggle('pb-hit-on', showHit);
+    }
+    if (isCrit !== this.lastHitmarkerCrit) {
+      this.lastHitmarkerCrit = isCrit;
+      this.hitmarkerEl.classList.toggle('pb-hit-crit', isCrit);
+    }
+
+    const showHeadshot = fx.headshotBannerTimer > 0 && !p.isDead;
+    if (showHeadshot !== this.lastHeadshotVisible) {
+      this.lastHeadshotVisible = showHeadshot;
+      this.headshotTagEl.classList.toggle('pb-hs-on', showHeadshot);
     }
 
     // 7. Fullscreen VFX Tint
@@ -1131,6 +1150,39 @@ export class HudController {
       .pb-hitmarker.pb-hit-on {
         opacity: 1;
         transform: translate(-50%, -50%) rotate(45deg) scale(1.05);
+      }
+      .pb-hitmarker.pb-hit-crit::before,
+      .pb-hitmarker.pb-hit-crit::after {
+        background: linear-gradient(to bottom, #ffd954, #ff1e26, #ffd954);
+        box-shadow: 0 0 8px #ffd166, 0 0 14px rgba(255, 22, 34, 0.95);
+      }
+      .pb-hitmarker.pb-hit-on.pb-hit-crit {
+        transform: translate(-50%, -50%) rotate(45deg) scale(1.36);
+      }
+
+      .pb-headshot-tag {
+        position: absolute;
+        left: 50%;
+        top: calc(50% - 30px);
+        transform: translateX(-50%) scale(0.86);
+        padding: 1px 7px;
+        font-size: 10px;
+        font-weight: 800;
+        letter-spacing: 1.4px;
+        color: #ffd86b;
+        background: rgba(58, 6, 10, 0.82);
+        border: 1px solid rgba(255, 190, 75, 0.78);
+        border-radius: 3px;
+        text-shadow: 0 0 6px rgba(255, 40, 30, 0.95), 0 1px 2px #000;
+        box-shadow: 0 0 10px rgba(255, 32, 32, 0.45);
+        opacity: 0;
+        pointer-events: none;
+        white-space: nowrap;
+        transition: opacity 0.08s ease, transform 0.08s ease;
+      }
+      .pb-headshot-tag.pb-hs-on {
+        opacity: 1;
+        transform: translateX(-50%) scale(1);
       }
 
       .pb-focus-prompt {

@@ -158,7 +158,12 @@ export interface EnemyEntity {
   archetype: EnemyArchetype;
   x: number;
   y: number;
+  /** World Z base height of the rendered enemy billboard (equals floorZ for ground enemies, floorZ + hover for floating) */
   zOffset: number;
+  /** Physical supporting floor height under this enemy */
+  floorZ: number;
+  /** Vertical fall velocity when stepping off ledges or stairs */
+  vz: number;
   velX: number;
   velY: number;
   angle: number;
@@ -359,6 +364,7 @@ export interface PickupEntity {
   id: number;
   x: number;
   y: number;
+  baseZ: number;
   kind: PickupKind;
   spriteId: SpriteId;
   collected: boolean;
@@ -373,6 +379,7 @@ export interface BarrelEntity {
   id: number;
   x: number;
   y: number;
+  z: number;
   radius: number;
   hp: number;
   status: BarrelStatus;
@@ -398,6 +405,7 @@ export interface ProjectileEntity {
   z: number;
   vx: number;
   vy: number;
+  vz: number;
   radius: number;
   directDamage: number;
   splashRadius: number;
@@ -451,6 +459,8 @@ export interface ScreenFxState {
   damageDir: DamageDirection;
   bfgFlash: number;
   hitmarkerTimer: number;
+  hitmarkerCrit: boolean;
+  headshotBannerTimer: number;
   weaponGrinTimer: number;
   ouchTimer: number;
   flashlightPower: number;
@@ -479,6 +489,16 @@ export interface LevelMap {
   floorGrid: Uint8Array;
   ceilGrid: Uint8Array;
   lightGrid: Uint8Array;
+  /** Per-cell floor height in world units (default 0.0; negative for basements/trenches, positive for stairs/catwalks) */
+  floorHeightGrid: Float32Array;
+  /** Per-cell ceiling height in world units (default 1.0; up to 1.8..2.5 in hangars and Boss Cathedral) */
+  ceilHeightGrid: Float32Array;
+  /** Texture used for step risers / lower walls entering each cell */
+  lowerWallGrid: Uint8Array;
+  /** Texture used for ceiling lintels / upper walls entering each cell */
+  upperWallGrid: Uint8Array;
+  /** Automap stair indicator (0 = none, 1 = E/W treads, 2 = N/S treads) */
+  stairGrid: Uint8Array;
   spawnX: number;
   spawnY: number;
   spawnAngle: number;
@@ -501,8 +521,17 @@ export interface LevelMap {
 export interface PlayerState {
   x: number;
   y: number;
+  /** Physical foot elevation in world units */
+  z: number;
+  /** Vertical velocity in world units/sec (gravity on drops & stairs) */
+  vz: number;
+  /** Smooth camera offset absorbing discrete stair step-ups and landing knee-dip */
+  viewZOffset: number;
+  /** World-space camera eye Z height (z + 0.5 + viewZOffset + headBob) */
   eyeZ: number;
   angle: number;
+  /** Vertical aim slope (dz per 1.0 horizontal distance; 0 = level horizon, clamped ±0.46 ≈ ±40% screen height) */
+  pitch: number;
   velX: number;
   velY: number;
   radius: number;
@@ -535,6 +564,7 @@ export interface InputSnapshot {
   moveForward: number;
   moveStrafe: number;
   lookDeltaX: number;
+  lookDeltaY: number;
   sprint: boolean;
   fireHeld: boolean;
   fireJustPressed: boolean;
@@ -554,6 +584,7 @@ export interface ControlSettings {
   sfxVolume: number;
   touchControlsScale: number;
   crtFilter: boolean;
+  invertY: boolean;
 }
 
 export type DifficultyLevel = 'recruit' | 'veteran' | 'nightmare';

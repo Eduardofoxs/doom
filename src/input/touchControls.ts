@@ -9,6 +9,7 @@ export interface TouchOutput {
   moveForward: number;
   moveStrafe: number;
   lookDeltaPx: number;
+  lookDeltaPy: number;
   sprint: boolean;
   fireHeld: boolean;
   fireJustPressed: boolean;
@@ -39,9 +40,11 @@ export class TouchControlsOverlay {
 
   private lookTouchId: number | null = null;
   private lastLookX = 0;
+  private lastLookY = 0;
 
   private fireTouchId: number | null = null;
   private lastFireLookX = 0;
+  private lastFireLookY = 0;
 
   // Analog & button states
   private moveForward = 0;
@@ -49,6 +52,7 @@ export class TouchControlsOverlay {
   private autoSprintFromStick = false;
   private sprintToggled = false;
   private accumulatedLookPx = 0;
+  private accumulatedLookPy = 0;
 
   private fireHeld = false;
   private fireQueued = false;
@@ -154,6 +158,7 @@ export class TouchControlsOverlay {
       moveForward: this.moveForward,
       moveStrafe: this.moveStrafe,
       lookDeltaPx: this.accumulatedLookPx,
+      lookDeltaPy: this.accumulatedLookPy,
       sprint: this.sprintToggled || this.autoSprintFromStick,
       fireHeld: this.fireHeld,
       fireJustPressed: this.fireQueued,
@@ -162,6 +167,7 @@ export class TouchControlsOverlay {
     };
 
     this.accumulatedLookPx = 0;
+    this.accumulatedLookPy = 0;
     this.fireQueued = false;
     this.interactQueued = false;
     this.weaponDeltaQueued = 0;
@@ -273,6 +279,7 @@ export class TouchControlsOverlay {
         if (!t) return;
         this.lookTouchId = t.identifier;
         this.lastLookX = t.clientX;
+        this.lastLookY = t.clientY;
       },
       { passive: false }
     );
@@ -286,8 +293,11 @@ export class TouchControlsOverlay {
           const t = e.changedTouches[i];
           if (t.identifier === this.lookTouchId) {
             const dx = t.clientX - this.lastLookX;
+            const dy = t.clientY - this.lastLookY;
             this.lastLookX = t.clientX;
+            this.lastLookY = t.clientY;
             this.accumulatedLookPx += dx;
+            this.accumulatedLookPy += dy;
             break;
           }
         }
@@ -318,6 +328,7 @@ export class TouchControlsOverlay {
         if (!t) return;
         this.fireTouchId = t.identifier;
         this.lastFireLookX = t.clientX;
+        this.lastFireLookY = t.clientY;
         this.fireHeld = true;
         this.fireQueued = true;
         this.fireBtn.classList.add('pb-pressed');
@@ -335,8 +346,11 @@ export class TouchControlsOverlay {
           const t = e.changedTouches[i];
           if (t.identifier === this.fireTouchId) {
             const dx = t.clientX - this.lastFireLookX;
+            const dy = t.clientY - this.lastFireLookY;
             this.lastFireLookX = t.clientX;
+            this.lastFireLookY = t.clientY;
             this.accumulatedLookPx += dx;
+            this.accumulatedLookPy += dy;
             break;
           }
         }

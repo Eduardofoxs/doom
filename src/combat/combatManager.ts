@@ -1,7 +1,12 @@
 import { ProceduralSoundEngine } from '../audio/soundEngine';
-import { World } from '../engine/world';
+import { PLAYER_BODY_HEIGHT, World } from '../engine/world';
 import { BossController, BossHudInfo } from '../entities/bossController';
-import { ENEMY_SPECS } from '../entities/enemyDefs';
+import {
+  classifyEnemyHitZone,
+  ENEMY_SPECS,
+  EnemyHitZone,
+  getHitZoneDamageMultiplier
+} from '../entities/enemyDefs';
 import { EnemyAttackCallbacks, EnemyManager } from '../entities/enemyManager';
 import {
   BarrelEntity,
@@ -11,9 +16,9 @@ import {
   DifficultyProfile,
   DynamicLight,
   EnemyEntity,
+  HorrorPropKind,
   InputSnapshot,
   LevelMap,
-  MapPropSpawn,
   PickupEntity,
   PickupKind,
   PlayerState,
@@ -71,11 +76,12 @@ export class CombatManager {
   activeFloorHazard: 'lava' | 'acid' | null = null;
 
   private readonly enemies: EnemyManager;
+  private currentMap: LevelMap;
   private readonly pickups: PickupEntity[] = [];
   private readonly barrels: BarrelEntity[] = [];
   private readonly projectiles: ProjectileEntity[] = [];
   private readonly transientLights: TransientPointLight[] = [];
-  private mapProps: MapPropSpawn[] = [];
+  private mapProps: { x: number; y: number; z: number; kind: HorrorPropKind }[] = [];
 
   private readonly frameBillboards: BillboardSprite[] = [];
   private readonly frameLights: DynamicLight[] = [];
@@ -102,6 +108,7 @@ export class CombatManager {
     onBossVictory?: () => void
   ) {
     this.enemies = enemies;
+    this.currentMap = map;
     this.onBossVictoryCallback = onBossVictory;
     this.weaponState = createInitialWeaponRuntime(WeaponId.PISTOL);
     this.particles = new ParticleSystem25D(isLittleEndian);
@@ -113,6 +120,8 @@ export class CombatManager {
       damageDir: 'none',
       bfgFlash: 0,
       hitmarkerTimer: 0,
+      hitmarkerCrit: false,
+      headshotBannerTimer: 0,
       weaponGrinTimer: 0,
       ouchTimer: 0,
       flashlightPower: 1.0,
@@ -124,6 +133,7 @@ export class CombatManager {
 
   /** Resets level entities while optionally keeping the player's currently equipped weapon across sectors */
   reset(map: LevelMap, equippedWeapon: WeaponId = WeaponId.PISTOL): void {
+    this.currentMap = map;
     this.weaponState = createInitialWeaponRuntime(equippedWeapon);
     this.bossController.reset();
     this.bossHudInfo = {
@@ -157,15 +167,24 @@ export class CombatManager {
     this.screenFx.damageDir = 'none';
     this.screenFx.bfgFlash = 0;
     this.screenFx.hitmarkerTimer = 0;
+    this.screenFx.hitmarkerCrit = false;
+    this.screenFx.headshotBannerTimer = 0;
     this.screenFx.weaponGrinTimer = 0;
     this.screenFx.ouchTimer = 0;
     this.screenFx.flashlightPower = 1.0;
     this.screenFx.visorDrops.length = 0;
-    this.mapProps = map.props ? [...map.props] : [];
+    this.mapProps = map.props
+      ? map.props.map((mp) => ({
+          x: mp.x,
+          y: mp.y,
+          z: this.sampleMapFloorZ(mp.x, mp.y),
+          kind: mp.kind
+        }))
+      : [];
 
     for (let i = 0; i < map.pickups.length; i++) {
       const p = map.pickups[i];
-      this.spawnPickupEntity(p.x, p.y, p.kind, true);
+      this.spawnPickupEntity(p.x, p.y, p.kind, true, this.sampleMapFloorZ(p.x, p.y));
     }
 
     for (let i = 0; i < map.barrels.length; i++) {
@@ -174,6 +193,7 @@ export class CombatManager {
         id: i + 1,
         x: b.x,
         y: b.y,
+        z: this.sampleMapFloorZ(b.x, b.y),
         radius: BARREL_RADIUS,
         hp: BARREL_INITIAL_HP,
         status: 'intact',
@@ -181,6 +201,14 @@ export class CombatManager {
         hitFlashTimer: 0
       });
     }
+  }
+
+  private sampleMapFloorZ(x: number, y: number): number {
+    const map = this.currentMap;
+    if (!map || !map.floorHeightGrid) return 0;
+    const gx = Math.max(0, Math.min(map.width - 1, x | 0));
+    const gy = Math.max(0, Math.min(map.height - 1, y | 0));
+    return map.floorHeightGrid[(gy << map.widthShift) + gx] ?? 0;
   }
 
   getMapItemsCollected(): number {
@@ -239,8 +267,8 @@ export class CombatManager {
       ) => {
         this.particles.spawnBloodSplatter(x, y, z, color, count);
       },
-      onDropPickup: (x: number, y: number, kind: PickupKind) => {
-        this.spawnPickupEntity(x, y, kind, false);
+      onDropPickup: (x: number, y: number, kind: PickupKind, floorZ?: number) => {
+        this.spawnPickupEntity(x, y, kind, false, floorZ);
       }
     };
 
@@ -285,8 +313,8 @@ export class CombatManager {
       ) => {
         this.particles.spawnBloodSplatter(x, y, z, color, count);
       },
-      onDropPickup: (x: number, y: number, kind: PickupKind) => {
-        this.spawnPickupEntity(x, y, kind, false);
+      onDropPickup: (x: number, y: number, kind: PickupKind, floorZ?: number) => {
+        this.spawnPickupEntity(x, y, kind, false, floorZ);
       }
     };
 
@@ -311,6 +339,7 @@ export class CombatManager {
     for (let i = 0; i < this.barrels.length; i++) {
       const b = this.barrels[i];
       if (b.status !== 'intact' && b.status !== 'detonating') continue;
+      if (player.z > b.z + 0.74 || b.z > player.z + PLAYER_BODY_HEIGHT) continue;
 
       const dx = player.x - b.x;
       const dy = player.y - b.y;
@@ -373,7 +402,7 @@ export class CombatManager {
         this.fireEnemyHitscan(attacker, angle, damage, attackerName, player, world);
       },
       onEnemyProjectile: (attacker, kind, angle, speed, damage) => {
-        this.spawnEnemyProjectile(attacker, kind, angle, speed, damage);
+        this.spawnEnemyProjectile(attacker, kind, angle, speed, damage, player);
       },
       onEnemyMeleePlayer: (attacker, damage, attackerName) => {
         this.applyPlayerDamage(player, damage, attacker.x, attacker.y, 2.8, attackerName);
@@ -382,7 +411,7 @@ export class CombatManager {
         this.bossController.executeBossVolley(boss, angleToTarget, {
           onFireProjectile: (b, kind, ang, spd, dmg) => {
             const scaledDmg = Math.max(1, Math.round(dmg * this.difficulty.enemyDamageMult));
-            this.spawnEnemyProjectile(b, kind, ang, spd, scaledDmg);
+            this.spawnEnemyProjectile(b, kind, ang, spd, scaledDmg, player);
           }
         });
       },
@@ -392,8 +421,8 @@ export class CombatManager {
       onSpawnGibBurst: (x, y, z, color) => {
         this.particles.spawnGoreGibs(x, y, z, color, 20);
       },
-      onDropPickup: (x, y, kind) => {
-        this.spawnPickupEntity(x, y, kind, false);
+      onDropPickup: (x, y, kind, floorZ) => {
+        this.spawnPickupEntity(x, y, kind, false, floorZ);
       }
     };
 
@@ -408,13 +437,13 @@ export class CombatManager {
       {
         onFireProjectile: (b, kind, ang, spd, dmg) => {
           const scaledDmg = Math.max(1, Math.round(dmg * this.difficulty.enemyDamageMult));
-          this.spawnEnemyProjectile(b, kind, ang, spd, scaledDmg);
+          this.spawnEnemyProjectile(b, kind, ang, spd, scaledDmg, player);
         },
-        onBossExplosionFx: (bx, by, isFinal) => {
+        onBossExplosionFx: (bx, by, bz, isFinal) => {
           this.sound?.playBossExplosion(isFinal);
-          this.particles.spawnBarrelExplosion(bx, by);
+          this.particles.spawnBarrelExplosion(bx, by, bz);
           if (isFinal) {
-            this.particles.spawnBfgNova(bx, by, 0.5);
+            this.particles.spawnBfgNova(bx, by, bz + 0.5);
             this.screenFx.bfgFlash = 0.95;
             this.addShake(1.4, 0.6);
             this.spawnTransientLight(bx, by, 16, 22, 0.7);
@@ -432,7 +461,8 @@ export class CombatManager {
         onBossDefeatedVictory: () => {
           this.onBossVictoryCallback?.();
         }
-      }
+      },
+      (sx, sy) => world.getFloorHeight(sx, sy)
     );
 
     // 6. Advance flying 2.5D projectiles
@@ -442,7 +472,7 @@ export class CombatManager {
     this.updateBarrels(dt, player, world, enemyCallbacks);
 
     // 8. Advance 2.5D particles & transient dynamic lights
-    this.particles.update(dt);
+    this.particles.update(dt, world);
     this.updateScreenFxAndLights(dt, elapsedSeconds, player);
 
     // 9. Assemble visible billboards & active dynamic lights
@@ -462,7 +492,7 @@ export class CombatManager {
       return null;
     }
 
-    const hazard = world.sampleFloorHazard(player.x, player.y);
+    const hazard = world.sampleFloorHazard(player.x, player.y, player.z);
     this.activeFloorHazard = hazard;
     if (!hazard) {
       this.hazardTickTimer = Math.max(0, this.hazardTickTimer - dt * 2);
@@ -476,9 +506,9 @@ export class CombatManager {
       const baseDmg = hazard === 'lava' ? 10 : 6;
       const dmg = Math.max(1, Math.round(baseDmg * this.difficulty.enemyDamageMult));
       const label =
-        hazard === 'lava' ? 'MAGMA INCANDESCENTE' : 'LODO ÁCIDO RADIACTIVO';
+        hazard === 'lava' ? 'MAGMA INCANDESCENTE' : 'LODO ÃCIDO RADIACTIVO';
       this.applyPlayerDamage(player, dmg, player.x, player.y, 0, label);
-      return `⚠ PELIGRO AMBIENTAL: ${label} ⚠`;
+      return `âš  PELIGRO AMBIENTAL: ${label} âš `;
     }
     return null;
   }
@@ -487,7 +517,8 @@ export class CombatManager {
     x: number,
     y: number,
     kind: PickupKind,
-    fromMap: boolean
+    fromMap: boolean,
+    baseZ?: number
   ): void {
     const id = this.nextPickupId++;
     if (fromMap) {
@@ -497,6 +528,7 @@ export class CombatManager {
       id,
       x,
       y,
+      baseZ: baseZ ?? this.sampleMapFloorZ(x, y),
       kind,
       spriteId: this.pickupKindToSprite(kind),
       collected: false,
@@ -519,7 +551,7 @@ export class CombatManager {
         if (player.unlockedWeapons[target]) {
           this.requestWeaponSwitch(target, player);
         } else {
-          msg = `ARMA [${target}] NO DESBLOQUEADA AÚN`;
+          msg = `ARMA [${target}] NO DESBLOQUEADA AÃšN`;
         }
       }
     } else if (input.weaponCycleDelta !== 0) {
@@ -586,10 +618,10 @@ export class CombatManager {
     for (const wid of preference) {
       if (player.unlockedWeapons[wid] && hasEnoughAmmo(WEAPON_SPECS[wid], player.ammo)) {
         this.requestWeaponSwitch(wid, player);
-        return `SIN MUNICIÓN // CAMBIANDO A ${WEAPON_SPECS[wid].shortName}`;
+        return `SIN MUNICIÃ“N // CAMBIANDO A ${WEAPON_SPECS[wid].shortName}`;
       }
     }
-    return 'SIN MUNICIÓN';
+    return 'SIN MUNICIÃ“N';
   }
 
   private updateWeaponFiring(
@@ -679,7 +711,7 @@ export class CombatManager {
     let madeChainsawContact = false;
 
     if (spec.id === WeaponId.PLASMA) {
-      this.spawnPlayerProjectile('plasma', player, spec.spreadRad);
+      this.spawnPlayerProjectile('plasma', player, spec.spreadRad, world);
       this.spawnTransientLight(
         player.x + Math.cos(player.angle) * 0.4,
         player.y + Math.sin(player.angle) * 0.4,
@@ -697,15 +729,28 @@ export class CombatManager {
               ? 1.75
               : 1.35;
 
+      const localFloorZ = Math.min(player.z, world.getFloorHeight(player.x, player.y));
+      const localCeilZ = world.getCeilHeight(player.x, player.y);
+      const eyeZ = Math.max(
+        localFloorZ + 0.14,
+        Math.min(localCeilZ - 0.08, player.eyeZ + player.shakeZOffset)
+      );
+      const viewAngle = player.angle + player.shakeAngleOffset;
+
       for (let p = 0; p < spec.pellets; p++) {
         const heatSpread = spec.id === WeaponId.CHAINGUN ? ws.heat * 0.025 : 0;
-        const yawOffset = (Math.random() - 0.5) * 2 * (spec.spreadRad + heatSpread);
-        const hitZOffset = (Math.random() - 0.5) * (spec.pellets > 1 ? 0.14 : 0.03);
+        const totalSpread = spec.spreadRad + heatSpread;
+        const yawOffset = (Math.random() - 0.5) * 2 * totalSpread;
+        const pitchOffset = (Math.random() - 0.5) * 2 * (totalSpread * 0.65);
+        // Scale vertical slope by cos(yawOffset) so off-center pellets match camera perpendicular depth ty
+        const raySlopeZ = (player.pitch + pitchOffset) * Math.cos(yawOffset);
+
         const hitSomething = this.firePlayerHitscanRay(
           player.x,
           player.y,
-          player.angle + yawOffset,
-          0.48 + hitZOffset,
+          eyeZ,
+          viewAngle + yawOffset,
+          raySlopeZ,
           spec.range,
           spec.damage * this.difficulty.playerDamageMult,
           knockForce,
@@ -749,7 +794,7 @@ export class CombatManager {
 
     this.sound?.playWeaponFire(WeaponId.BFG);
     this.enemies.alertBySound(player.x, player.y, 22, world);
-    this.spawnPlayerProjectile('bfg', player, 0);
+    this.spawnPlayerProjectile('bfg', player, 0, world);
     this.spawnTransientLight(
       player.x + Math.cos(player.angle) * 0.5,
       player.y + Math.sin(player.angle) * 0.5,
@@ -762,22 +807,42 @@ export class CombatManager {
   private spawnPlayerProjectile(
     kind: 'plasma' | 'bfg',
     player: PlayerState,
-    spreadRad: number
+    spreadRad: number,
+    world: World
   ): void {
-    const ang = player.angle + (Math.random() - 0.5) * 2 * spreadRad;
+    const yawJitter = (Math.random() - 0.5) * 2 * spreadRad;
+    const pitchJitter = (Math.random() - 0.5) * 2 * (spreadRad * 0.65);
+    const ang = player.angle + player.shakeAngleOffset + yawJitter;
     const cosA = Math.cos(ang);
     const sinA = Math.sin(ang);
     const speed = kind === 'plasma' ? 18.5 : 10.5;
+    const localFloorZ = Math.min(player.z, world.getFloorHeight(player.x, player.y));
+    const localCeilZ = world.getCeilHeight(player.x, player.y);
+    const eyeZ = Math.max(
+      localFloorZ + 0.14,
+      Math.min(localCeilZ - 0.08, player.eyeZ + player.shakeZOffset)
+    );
+    const slopeZ = (player.pitch + pitchJitter) * Math.cos(yawJitter);
+    const muzzleDist = 0.38;
+    const spawnX = player.x + cosA * muzzleDist;
+    const spawnY = player.y + sinA * muzzleDist;
+    const muzzleFloorZ = Math.min(localFloorZ, world.getFloorHeight(spawnX, spawnY));
+    const muzzleCeilZ = Math.max(localCeilZ, world.getCeilHeight(spawnX, spawnY));
+    const spawnZ = Math.max(
+      muzzleFloorZ + 0.08,
+      Math.min(muzzleCeilZ - 0.08, eyeZ + slopeZ * muzzleDist)
+    );
 
     this.projectiles.push({
       id: this.nextProjId++,
       kind,
       owner: 'player',
-      x: player.x + cosA * 0.38,
-      y: player.y + sinA * 0.38,
-      z: 0.45,
+      x: spawnX,
+      y: spawnY,
+      z: spawnZ,
       vx: cosA * speed,
       vy: sinA * speed,
+      vz: slopeZ * speed,
       radius: kind === 'plasma' ? 0.15 : 0.34,
       directDamage:
         (kind === 'plasma' ? 36 : 320) * this.difficulty.playerDamageMult,
@@ -794,20 +859,47 @@ export class CombatManager {
     kind: ProjectileKind,
     angle: number,
     speed: number,
-    damage: number
+    damage: number,
+    player: PlayerState
   ): void {
     const cosA = Math.cos(angle);
     const sinA = Math.sin(angle);
+    const muzzleOffset = attacker.radius + 0.16;
+    const spawnX = attacker.x + cosA * muzzleOffset;
+    const spawnY = attacker.y + sinA * muzzleOffset;
+    const spawnZ =
+      (attacker.isBoss ? 1.02 : attacker.archetype === 'hellknight' ? 0.6 : 0.46) +
+      attacker.zOffset;
+
+    let targetX = player.x;
+    let targetY = player.y;
+    let targetZ = Math.max(player.z + 0.24, Math.min(player.z + 0.64, player.eyeZ - 0.08));
+    if (attacker.targetEnemyId !== null) {
+      const rival = this.enemies.getEnemyById(attacker.targetEnemyId);
+      if (rival && rival.aiState !== 'DEAD') {
+        targetX = rival.x;
+        targetY = rival.y;
+        targetZ = rival.zOffset + ENEMY_SPECS[rival.archetype].scale * 0.52;
+      }
+    }
+
+    const horizDist = Math.max(0.45, Math.hypot(targetX - spawnX, targetY - spawnY));
+    const vz = Math.max(
+      -speed * 0.95,
+      Math.min(speed * 0.95, ((targetZ - spawnZ) / horizDist) * speed)
+    );
+
     this.projectiles.push({
       id: this.nextProjId++,
       kind,
       owner: attacker.id,
       ownerArchetype: attacker.archetype,
-      x: attacker.x + cosA * (attacker.radius + 0.16),
-      y: attacker.y + sinA * (attacker.radius + 0.16),
-      z: (attacker.isBoss ? 0.56 : 0.44) + attacker.zOffset,
+      x: spawnX,
+      y: spawnY,
+      z: spawnZ,
       vx: cosA * speed,
       vy: sinA * speed,
+      vz,
       radius: kind === 'boss_orb' ? 0.22 : 0.16,
       directDamage: damage,
       splashRadius: 0,
@@ -817,11 +909,22 @@ export class CombatManager {
     });
   }
 
+  private triggerHeadshotFeedback(killed: boolean, dist: number): void {
+    this.screenFx.hitmarkerCrit = true;
+    this.screenFx.hitmarkerTimer = Math.max(this.screenFx.hitmarkerTimer, 0.24);
+    this.screenFx.headshotBannerTimer = 0.75;
+    this.sound?.playHeadshotCrunch();
+    if (dist <= 4.2) {
+      this.addVisorBloodSplatter(killed ? 4 : 2);
+    }
+  }
+
   private firePlayerHitscanRay(
     startX: number,
     startY: number,
+    startZ: number,
     angle: number,
-    impactZ: number,
+    slopeZ: number,
     maxRange: number,
     damage: number,
     knockForce: number,
@@ -831,10 +934,23 @@ export class CombatManager {
     const dirX = Math.cos(angle);
     const dirY = Math.sin(angle);
 
-    const wallHit = this.traceWallRay(startX, startY, dirX, dirY, maxRange, world);
-    let bestDist = wallHit.hit ? wallHit.dist : maxRange;
+    // 1. Trace 3D multi-height world geometry (walls, doors, step risers, ceiling lintels & sector flats)
+    const worldHit = this.traceWorldRay3D(
+      startX,
+      startY,
+      startZ,
+      dirX,
+      dirY,
+      slopeZ,
+      maxRange,
+      world
+    );
+    let bestDist = worldHit.hit ? worldHit.dist : maxRange;
+    const surfaceHit = worldHit.surface;
 
+    // 2. Check 3D Barrels aligned to their sector floor `b.z` (height [b.z..b.z + 0.76])
     let bestBarrel: BarrelEntity | null = null;
+    let bestBarrelZ = 0.42;
     for (let i = 0; i < this.barrels.length; i++) {
       const b = this.barrels[i];
       if (b.status !== 'intact' && b.status !== 'detonating') continue;
@@ -842,20 +958,28 @@ export class CombatManager {
       const toX = b.x - startX;
       const toY = b.y - startY;
       const proj = toX * dirX + toY * dirY;
-      if (proj < 0 || proj > bestDist) continue;
+      if (proj < 0.05 || proj > bestDist + b.radius) continue;
 
       const perpSq = toX * toX + toY * toY - proj * proj;
       const hitR = b.radius + 0.08;
       if (perpSq <= hitR * hitR) {
+        const rayZAtBarrel = startZ + slopeZ * proj;
+        if (rayZAtBarrel < b.z - 0.04 || rayZAtBarrel > b.z + 0.76) continue;
         const hitDist = Math.max(0.05, proj - Math.sqrt(hitR * hitR - perpSq));
         if (hitDist < bestDist) {
           bestDist = hitDist;
           bestBarrel = b;
+          bestBarrelZ = Math.max(b.z + 0.06, Math.min(b.z + 0.74, rayZAtBarrel));
         }
       }
     }
 
+    // 3. Check 3D Enemies & Anatomical Hit Zones on their exact 2.5D billboard plane (`proj`)
+    const isChainsaw = weaponId === WeaponId.CHAINSAW;
     let bestEnemy: EnemyEntity | null = null;
+    let bestZone: Exclude<EnemyHitZone, 'miss'> = 'torso';
+    let bestImpactZ = startZ;
+
     const enemyList = this.enemies.enemies;
     for (let i = 0; i < enemyList.length; i++) {
       const e = enemyList[i];
@@ -864,75 +988,108 @@ export class CombatManager {
       const toX = e.x - startX;
       const toY = e.y - startY;
       const proj = toX * dirX + toY * dirY;
-      if (proj < 0 || proj > bestDist) continue;
+      if (proj < 0.06) continue;
+      if (worldHit.hit && proj > worldHit.dist + 0.1) continue;
 
       const perpSq = toX * toX + toY * toY - proj * proj;
-      const hitR = e.radius + 0.1;
-      if (perpSq <= hitR * hitR) {
-        const hitDist = Math.max(0.05, proj - Math.sqrt(hitR * hitR - perpSq));
-        if (hitDist < bestDist) {
-          bestDist = hitDist;
-          bestEnemy = e;
-          bestBarrel = null;
-        }
-      }
+      const maxCheckR = e.radius + (isChainsaw ? 0.24 : 0.14);
+      if (perpSq > maxCheckR * maxCheckR) continue;
+
+      const hitDist = Math.max(0.05, proj - Math.sqrt(maxCheckR * maxCheckR - perpSq));
+      if (hitDist >= bestDist) continue;
+
+      const rayZAtBillboard = startZ + slopeZ * proj;
+      const perpOffset = Math.sqrt(Math.max(0, perpSq));
+      const zone = classifyEnemyHitZone(e, rayZAtBillboard, perpOffset, isChainsaw);
+      if (zone === 'miss') continue;
+
+      bestDist = hitDist;
+      bestEnemy = e;
+      bestZone = zone;
+      bestImpactZ = rayZAtBillboard;
+      bestBarrel = null;
     }
 
     if (bestEnemy) {
+      const isHeadshot = bestZone === 'head';
+      const zoneMult = getHitZoneDamageMultiplier(bestZone, bestEnemy.isBoss);
+      const finalDamage = damage * zoneMult;
+
       const hx = startX + dirX * bestDist;
       const hy = startY + dirY * bestDist;
+      const bloodZ = Math.max(bestEnemy.floorZ + 0.05, bestImpactZ);
       const spec = ENEMY_SPECS[bestEnemy.archetype];
-      this.particles.spawnBloodSplatter(hx, hy, impactZ + bestEnemy.zOffset, spec.bloodColor, 14);
+
+      // Extra dark arterial blood burst & bone/tissue chunks on headshots
+      this.particles.spawnBloodSplatter(hx, hy, bloodZ, spec.bloodColor, isHeadshot ? 26 : 14);
+      if (isHeadshot) {
+        this.particles.spawnGoreGibs(hx, hy, bloodZ, spec.bloodColor, 5);
+      }
 
       const closeGoreKillCandidate =
+        isHeadshot ||
         weaponId === WeaponId.CHAINSAW ||
         (weaponId === WeaponId.SHOTGUN && bestDist <= 3.6);
 
       const killed = this.enemies.damageEnemy(
         bestEnemy,
-        damage,
+        finalDamage,
         dirX,
         dirY,
-        knockForce,
+        isHeadshot ? knockForce * 1.25 : knockForce,
         'player',
         {
           onSpawnBloodBurst: (x, y, z, col, cnt) =>
-            this.particles.spawnBloodSplatter(x, y, z, col, cnt),
+            this.particles.spawnBloodSplatter(x, y, z, col, isHeadshot ? cnt + 10 : cnt),
           onSpawnGibBurst: (x, y, z, col) =>
-            this.particles.spawnGoreGibs(x, y, z, col, 18),
-          onDropPickup: (x, y, kind) => this.spawnPickupEntity(x, y, kind, false)
+            this.particles.spawnGoreGibs(x, y, z, col, isHeadshot ? 22 : 18),
+          onDropPickup: (x, y, kind, floorZ) => this.spawnPickupEntity(x, y, kind, false, floorZ)
         },
         closeGoreKillCandidate
       );
 
-      // Visceral blood droplets splattered across player's visor on close-range chainsaw/shotgun carnage
-      if (
-        (weaponId === WeaponId.CHAINSAW && bestDist <= 2.3 && Math.random() < 0.45) ||
-        (killed && bestDist <= 3.6 && (weaponId === WeaponId.SHOTGUN || weaponId === WeaponId.CHAINSAW))
-      ) {
-        this.addVisorBloodSplatter(killed ? 4 : 1);
+      if (isHeadshot) {
+        this.triggerHeadshotFeedback(killed, bestDist);
+      } else {
+        // Visceral blood droplets splattered across player's visor on close-range chainsaw/shotgun carnage
+        if (
+          (weaponId === WeaponId.CHAINSAW && bestDist <= 2.3 && Math.random() < 0.45) ||
+          (killed && bestDist <= 3.6 && (weaponId === WeaponId.SHOTGUN || weaponId === WeaponId.CHAINSAW))
+        ) {
+          this.addVisorBloodSplatter(killed ? 4 : 1);
+        }
+        this.screenFx.hitmarkerTimer = Math.max(this.screenFx.hitmarkerTimer, 0.14);
       }
-
-      this.screenFx.hitmarkerTimer = 0.14;
       return true;
     }
 
     if (bestBarrel) {
       const hx = startX + dirX * bestDist;
       const hy = startY + dirY * bestDist;
-      this.particles.spawnBarrelHit(hx, hy, impactZ);
+      this.particles.spawnBarrelHit(hx, hy, bestBarrelZ);
       this.damageBarrel(bestBarrel, damage, false);
-      this.screenFx.hitmarkerTimer = 0.14;
+      this.screenFx.hitmarkerTimer = Math.max(this.screenFx.hitmarkerTimer, 0.14);
       return true;
     }
 
-    if (wallHit.hit) {
+    if (surfaceHit === 'wall' && worldHit.hit) {
       this.particles.spawnWallImpact(
-        wallHit.x,
-        wallHit.y,
-        Math.max(0.08, Math.min(0.92, impactZ)),
-        wallHit.normX,
-        wallHit.normY
+        worldHit.x,
+        worldHit.y,
+        worldHit.z,
+        worldHit.normX,
+        worldHit.normY
+      );
+      return true;
+    }
+
+    if ((surfaceHit === 'floor' || surfaceHit === 'ceiling') && worldHit.hit) {
+      this.particles.spawnWallImpact(
+        worldHit.x,
+        worldHit.y,
+        worldHit.z,
+        -dirX * 0.35,
+        -dirY * 0.35
       );
       return true;
     }
@@ -951,6 +1108,25 @@ export class CombatManager {
     const dirX = Math.cos(angle);
     const dirY = Math.sin(angle);
     const maxRange = 22;
+    const attackerSpec = ENEMY_SPECS[attacker.archetype];
+    const startZ = attacker.zOffset + attackerSpec.scale * 0.66;
+
+    let aimX = player.x;
+    let aimY = player.y;
+    let aimZ = Math.max(player.z + 0.24, Math.min(player.z + 0.64, player.eyeZ - 0.08));
+    if (attacker.targetEnemyId !== null) {
+      const rival = this.enemies.getEnemyById(attacker.targetEnemyId);
+      if (rival && rival.aiState !== 'DEAD') {
+        aimX = rival.x;
+        aimY = rival.y;
+        aimZ = rival.zOffset + ENEMY_SPECS[rival.archetype].scale * 0.52;
+      }
+    }
+    const aimHoriz = Math.max(0.45, Math.hypot(aimX - attacker.x, aimY - attacker.y));
+    const slopeZ = Math.max(
+      -0.95,
+      Math.min(0.95, (aimZ - startZ) / aimHoriz + (Math.random() - 0.5) * 0.045)
+    );
 
     this.spawnTransientLight(
       attacker.x + dirX * 0.25,
@@ -960,11 +1136,21 @@ export class CombatManager {
       0.08
     );
 
-    const wallHit = this.traceWallRay(attacker.x, attacker.y, dirX, dirY, maxRange, world);
-    let bestDist = wallHit.hit ? wallHit.dist : maxRange;
-    let hitType: 'wall' | 'player' | 'enemy' | 'barrel' = 'wall';
+    const worldHit = this.traceWorldRay3D(
+      attacker.x,
+      attacker.y,
+      startZ,
+      dirX,
+      dirY,
+      slopeZ,
+      maxRange,
+      world
+    );
+    let bestDist = worldHit.hit ? worldHit.dist : maxRange;
+    let hitType: 'world' | 'player' | 'enemy' | 'barrel' = 'world';
     let hitEnemy: EnemyEntity | null = null;
     let hitBarrel: BarrelEntity | null = null;
+    let hitZ = worldHit.z;
 
     if (!player.isDead) {
       const toPX = player.x - attacker.x;
@@ -974,8 +1160,12 @@ export class CombatManager {
         const perpSq = toPX * toPX + toPY * toPY - proj * proj;
         const pRad = player.radius + 0.08;
         if (perpSq <= pRad * pRad) {
-          bestDist = Math.max(0.05, proj - Math.sqrt(pRad * pRad - perpSq));
-          hitType = 'player';
+          const rayZ = startZ + slopeZ * proj;
+          if (rayZ >= player.z - 0.05 && rayZ <= player.z + PLAYER_BODY_HEIGHT + 0.06) {
+            bestDist = Math.max(0.05, proj - Math.sqrt(pRad * pRad - perpSq));
+            hitType = 'player';
+            hitZ = rayZ;
+          }
         }
       }
     }
@@ -991,9 +1181,14 @@ export class CombatManager {
         const perpSq = toX * toX + toY * toY - proj * proj;
         const eRad = other.radius + 0.06;
         if (perpSq <= eRad * eRad) {
-          bestDist = Math.max(0.05, proj - Math.sqrt(eRad * eRad - perpSq));
-          hitType = 'enemy';
-          hitEnemy = other;
+          const rayZ = startZ + slopeZ * proj;
+          const otherTop = other.zOffset + ENEMY_SPECS[other.archetype].scale;
+          if (rayZ >= other.zOffset - 0.04 && rayZ <= otherTop) {
+            bestDist = Math.max(0.05, proj - Math.sqrt(eRad * eRad - perpSq));
+            hitType = 'enemy';
+            hitEnemy = other;
+            hitZ = rayZ;
+          }
         }
       }
     }
@@ -1007,9 +1202,13 @@ export class CombatManager {
       if (proj > 0 && proj < bestDist) {
         const perpSq = toX * toX + toY * toY - proj * proj;
         if (perpSq <= b.radius * b.radius) {
-          bestDist = Math.max(0.05, proj - Math.sqrt(b.radius * b.radius - perpSq));
-          hitType = 'barrel';
-          hitBarrel = b;
+          const rayZ = startZ + slopeZ * proj;
+          if (rayZ >= b.z - 0.04 && rayZ <= b.z + 0.76) {
+            bestDist = Math.max(0.05, proj - Math.sqrt(b.radius * b.radius - perpSq));
+            hitType = 'barrel';
+            hitBarrel = b;
+            hitZ = Math.max(b.z + 0.06, Math.min(b.z + 0.74, rayZ));
+          }
         }
       }
     }
@@ -1021,37 +1220,53 @@ export class CombatManager {
       this.particles.spawnBloodSplatter(
         attacker.x + dirX * bestDist,
         attacker.y + dirY * bestDist,
-        0.45,
+        Math.max(hitEnemy.floorZ + 0.06, hitZ),
         spec.bloodColor,
         8
       );
       this.enemies.damageEnemy(hitEnemy, damage, dirX, dirY, 1.8, attacker, {
         onSpawnBloodBurst: (x, y, z, col, cnt) =>
           this.particles.spawnBloodSplatter(x, y, z, col, cnt),
-        onDropPickup: (x, y, kind) => this.spawnPickupEntity(x, y, kind, false)
+        onDropPickup: (x, y, kind, floorZ) => this.spawnPickupEntity(x, y, kind, false, floorZ)
       });
     } else if (hitType === 'barrel' && hitBarrel) {
-      this.particles.spawnBarrelHit(hitBarrel.x, hitBarrel.y, 0.42);
+      this.particles.spawnBarrelHit(hitBarrel.x, hitBarrel.y, hitZ);
       this.damageBarrel(hitBarrel, damage, false);
-    } else if (wallHit.hit) {
+    } else if (worldHit.hit) {
       this.particles.spawnWallImpact(
-        wallHit.x,
-        wallHit.y,
-        0.48,
-        wallHit.normX,
-        wallHit.normY
+        worldHit.x,
+        worldHit.y,
+        worldHit.z,
+        worldHit.surface === 'wall' ? worldHit.normX : -dirX * 0.35,
+        worldHit.surface === 'wall' ? worldHit.normY : -dirY * 0.35
       );
     }
   }
 
-  private traceWallRay(
+  /**
+   * Unified 3D Multi-Height DDA Raycast:
+   * Accurately intersects solid walls, recessed sliding doors, secret walls, step risers,
+   * overhanging ceiling lintels, and per-sector floor/ceiling heights (respecting open skyboxes).
+   */
+  private traceWorldRay3D(
     posX: number,
     posY: number,
+    startZ: number,
     rayDirX: number,
     rayDirY: number,
+    slopeZ: number,
     maxDist: number,
     world: World
-  ): { hit: boolean; dist: number; x: number; y: number; normX: number; normY: number } {
+  ): {
+    hit: boolean;
+    surface: 'wall' | 'floor' | 'ceiling' | 'none';
+    dist: number;
+    x: number;
+    y: number;
+    z: number;
+    normX: number;
+    normY: number;
+  } {
     const map = world.map;
     let mapX = posX | 0;
     let mapY = posY | 0;
@@ -1065,9 +1280,43 @@ export class CombatManager {
     const stepY = rayDirY < 0 ? -1 : 1;
     let sideDistY = (rayDirY < 0 ? posY - mapY : mapY + 1.0 - posY) * deltaDistY;
 
-    let side = 0;
+    const clampedStartX = Math.max(0, Math.min(map.width - 1, mapX));
+    const clampedStartY = Math.max(0, Math.min(map.height - 1, mapY));
+    let currIdx = (clampedStartY << map.widthShift) + clampedStartX;
+    let currFloorH = map.floorHeightGrid[currIdx];
+    let currCeilH = map.ceilHeightGrid[currIdx];
+    let currIsSky = map.ceilGrid[currIdx] === TextureId.NONE;
+    let currDist = 0;
+
+    const checkSectorFlats = (
+      d0: number,
+      d1: number,
+      secFloorH: number,
+      secCeilH: number,
+      secIsSky: boolean
+    ): { surface: 'floor' | 'ceiling'; dist: number; z: number } | null => {
+      let bestFlat: { surface: 'floor' | 'ceiling'; dist: number; z: number } | null = null;
+      const minD = Math.max(0.03, d0);
+
+      if (slopeZ < -1e-5) {
+        const dFloor = (secFloorH - startZ) / slopeZ;
+        if (dFloor >= minD && dFloor <= d1) {
+          bestFlat = { surface: 'floor', dist: dFloor, z: secFloorH + 0.03 };
+        }
+      }
+
+      if (slopeZ > 1e-5 && !secIsSky) {
+        const dCeil = (secCeilH - startZ) / slopeZ;
+        if (dCeil >= minD && dCeil <= d1 && (!bestFlat || dCeil < bestFlat.dist)) {
+          bestFlat = { surface: 'ceiling', dist: dCeil, z: secCeilH - 0.03 };
+        }
+      }
+
+      return bestFlat;
+    };
 
     for (let step = 0; step < 64; step++) {
+      let side = 0;
       if (sideDistX < sideDistY) {
         sideDistX += deltaDistX;
         mapX += stepX;
@@ -1078,84 +1327,198 @@ export class CombatManager {
         side = 1;
       }
 
-      const dist = side === 0 ? sideDistX - deltaDistX : sideDistY - deltaDistY;
-      if (dist > maxDist) {
-        return { hit: false, dist: maxDist, x: 0, y: 0, normX: 0, normY: 0 };
+      const nextDist = side === 0 ? sideDistX - deltaDistX : sideDistY - deltaDistY;
+      const segEnd = nextDist < maxDist ? nextDist : maxDist;
+
+      // 1. Check floor / indoor ceiling intersection while traversing `currIdx`
+      const flatHit = checkSectorFlats(currDist, segEnd, currFloorH, currCeilH, currIsSky);
+      if (flatHit) {
+        return {
+          hit: true,
+          surface: flatHit.surface,
+          dist: flatHit.dist,
+          x: posX + rayDirX * flatHit.dist,
+          y: posY + rayDirY * flatHit.dist,
+          z: flatHit.z,
+          normX: 0,
+          normY: 0
+        };
       }
+
+      if (nextDist > maxDist) {
+        return {
+          hit: false,
+          surface: 'none',
+          dist: maxDist,
+          x: posX + rayDirX * maxDist,
+          y: posY + rayDirY * maxDist,
+          z: startZ + slopeZ * maxDist,
+          normX: 0,
+          normY: 0
+        };
+      }
+
+      const normX = side === 0 ? -stepX : 0;
+      const normY = side === 1 ? -stepY : 0;
+      const zAtBoundary = startZ + slopeZ * nextDist;
 
       if (mapX < 0 || mapX >= map.width || mapY < 0 || mapY >= map.height) {
         return {
           hit: true,
-          dist,
-          x: posX + rayDirX * dist,
-          y: posY + rayDirY * dist,
-          normX: side === 0 ? -stepX : 0,
-          normY: side === 1 ? -stepY : 0
+          surface: 'wall',
+          dist: nextDist,
+          x: posX + rayDirX * nextDist,
+          y: posY + rayDirY * nextDist,
+          z: zAtBoundary,
+          normX,
+          normY
         };
       }
 
-      const idx = (mapY << map.widthShift) + mapX;
-      const wallId = map.wallGrid[idx];
-      if (wallId === TextureId.NONE || wallId === TextureId.GRATE_WALL) continue;
+      const nextIdx = (mapY << map.widthShift) + mapX;
+      const wallId = map.wallGrid[nextIdx];
+      const door = wallId !== TextureId.NONE ? world.getDoorAtIndex(nextIdx) : undefined;
+      const isPortal =
+        wallId === TextureId.NONE || wallId === TextureId.GRATE_WALL || door !== undefined;
 
-      const door = world.getDoorAtIndex(idx);
-      if (door !== undefined) {
-        const openOffset = door.openOffset;
-        if (openOffset >= 0.98) continue;
-
-        if (door.kind === 'secret') {
-          const hitCoord = side === 0 ? posY + rayDirY * dist : posX + rayDirX * dist;
-          if (hitCoord - Math.floor(hitCoord) < openOffset) continue;
-          return {
-            hit: true,
-            dist,
-            x: posX + rayDirX * dist,
-            y: posY + rayDirY * dist,
-            normX: side === 0 ? -stepX : 0,
-            normY: side === 1 ? -stepY : 0
-          };
-        }
-
-        const doorDist =
-          side === 0 ? sideDistX - deltaDistX * 0.5 : sideDistY - deltaDistY * 0.5;
-        if (doorDist > maxDist) {
-          return { hit: false, dist: maxDist, x: 0, y: 0, normX: 0, normY: 0 };
-        }
-        const hitCoord = side === 0 ? posY + rayDirY * doorDist : posX + rayDirX * doorDist;
-        const cellStart = side === 0 ? mapY : mapX;
-        if (hitCoord < cellStart || hitCoord >= cellStart + 1) continue;
-        if (hitCoord - cellStart < openOffset) continue;
-
+      // 2. Opaque solid wall hit
+      if (!isPortal) {
         return {
           hit: true,
-          dist: doorDist,
-          x: posX + rayDirX * doorDist,
-          y: posY + rayDirY * doorDist,
-          normX: side === 0 ? -stepX : 0,
-          normY: side === 1 ? -stepY : 0
+          surface: 'wall',
+          dist: nextDist,
+          x: posX + rayDirX * nextDist,
+          y: posY + rayDirY * nextDist,
+          z: zAtBoundary,
+          normX,
+          normY
         };
       }
 
-      return {
-        hit: true,
-        dist,
-        x: posX + rayDirX * dist,
-        y: posY + rayDirY * dist,
-        normX: side === 0 ? -stepX : 0,
-        normY: side === 1 ? -stepY : 0
-      };
+      const nextFloorH = map.floorHeightGrid[nextIdx];
+      const nextCeilH = map.ceilHeightGrid[nextIdx];
+      const nextIsSky = map.ceilGrid[nextIdx] === TextureId.NONE;
+      const bothSky = currIsSky && nextIsSky;
+
+      // 3. Step riser / cliff lower-wall hit or ceiling lintel upper-wall hit
+      if (zAtBoundary < nextFloorH || (!bothSky && !nextIsSky && zAtBoundary > nextCeilH)) {
+        return {
+          hit: true,
+          surface: 'wall',
+          dist: nextDist,
+          x: posX + rayDirX * nextDist,
+          y: posY + rayDirY * nextDist,
+          z: zAtBoundary,
+          normX,
+          normY
+        };
+      }
+
+      // 4. Sliding blast/keycard door or secret wall inside `nextIdx`
+      if (door !== undefined && door.openOffset < 0.98) {
+        const openOffset = door.openOffset;
+
+        if (door.kind === 'secret') {
+          const hitCoord = side === 0 ? posY + rayDirY * nextDist : posX + rayDirX * nextDist;
+          if (hitCoord - Math.floor(hitCoord) >= openOffset) {
+            return {
+              hit: true,
+              surface: 'wall',
+              dist: nextDist,
+              x: posX + rayDirX * nextDist,
+              y: posY + rayDirY * nextDist,
+              z: zAtBoundary,
+              normX,
+              normY
+            };
+          }
+        } else {
+          const doorDist =
+            side === 0 ? sideDistX - deltaDistX * 0.5 : sideDistY - deltaDistY * 0.5;
+          const doorSegEnd = doorDist < maxDist ? doorDist : maxDist;
+
+          const doorFlatHit = checkSectorFlats(
+            nextDist,
+            doorSegEnd,
+            nextFloorH,
+            nextCeilH,
+            nextIsSky
+          );
+          if (doorFlatHit) {
+            return {
+              hit: true,
+              surface: doorFlatHit.surface,
+              dist: doorFlatHit.dist,
+              x: posX + rayDirX * doorFlatHit.dist,
+              y: posY + rayDirY * doorFlatHit.dist,
+              z: doorFlatHit.z,
+              normX: 0,
+              normY: 0
+            };
+          }
+
+          if (doorDist <= maxDist) {
+            const hitCoord = side === 0 ? posY + rayDirY * doorDist : posX + rayDirX * doorDist;
+            const cellStart = side === 0 ? mapY : mapX;
+            if (
+              hitCoord >= cellStart &&
+              hitCoord < cellStart + 1 &&
+              hitCoord - cellStart >= openOffset
+            ) {
+              return {
+                hit: true,
+                surface: 'wall',
+                dist: doorDist,
+                x: posX + rayDirX * doorDist,
+                y: posY + rayDirY * doorDist,
+                z: startZ + slopeZ * doorDist,
+                normX,
+                normY
+              };
+            }
+          } else {
+            return {
+              hit: false,
+              surface: 'none',
+              dist: maxDist,
+              x: posX + rayDirX * maxDist,
+              y: posY + rayDirY * maxDist,
+              z: startZ + slopeZ * maxDist,
+              normX: 0,
+              normY: 0
+            };
+          }
+        }
+      }
+
+      // Advance sector tracking into `nextIdx`
+      currIdx = nextIdx;
+      currFloorH = nextFloorH;
+      currCeilH = nextCeilH;
+      currIsSky = nextIsSky;
+      currDist = nextDist;
     }
 
-    return { hit: false, dist: maxDist, x: 0, y: 0, normX: 0, normY: 0 };
+    return {
+      hit: false,
+      surface: 'none',
+      dist: maxDist,
+      x: posX + rayDirX * maxDist,
+      y: posY + rayDirY * maxDist,
+      z: startZ + slopeZ * maxDist,
+      normX: 0,
+      normY: 0
+    };
   }
 
   private updateProjectiles(
     dt: number,
     player: PlayerState,
     world: World,
-    enemyCb: Pick<EnemyAttackCallbacks, 'onSpawnBloodBurst' | 'onDropPickup'>
+    enemyCb: Pick<EnemyAttackCallbacks, 'onSpawnBloodBurst' | 'onSpawnGibBurst' | 'onDropPickup'>
   ): void {
     const enemyList = this.enemies.enemies;
+    const map = world.map;
 
     for (let i = this.projectiles.length - 1; i >= 0; i--) {
       const p = this.projectiles[i];
@@ -1175,12 +1538,57 @@ export class CombatManager {
       for (let s = 0; s < subSteps; s++) {
         p.x += p.vx * subDt;
         p.y += p.vy * subDt;
+        p.z += p.vz * subDt;
 
+        // 1. Multi-height Floor, Step Riser, Indoor Ceiling & Upper Lintel 3D impact
+        const gx = p.x | 0;
+        const gy = p.y | 0;
+        if (gx < 0 || gx >= map.width || gy < 0 || gy >= map.height) {
+          p.x -= p.vx * subDt;
+          p.y -= p.vy * subDt;
+          impacted = true;
+          break;
+        }
+        const cellIdx = (gy << map.widthShift) + gx;
+        const cellFloor = map.floorHeightGrid[cellIdx];
+        const cellCeil = map.ceilHeightGrid[cellIdx];
+        const cellIsSky = map.ceilGrid[cellIdx] === TextureId.NONE;
+        const prevX = p.x - p.vx * subDt;
+        const prevY = p.y - p.vy * subDt;
+        const prevZ = p.z - p.vz * subDt;
+        const crossedCell = (prevX | 0) !== gx || (prevY | 0) !== gy;
+
+        if (p.z <= cellFloor + 0.035) {
+          if (crossedCell && prevZ < cellFloor) {
+            p.x = prevX;
+            p.y = prevY;
+          } else {
+            p.z = cellFloor + 0.035;
+          }
+          impacted = true;
+          break;
+        }
+        if (!cellIsSky && p.z >= cellCeil - 0.035) {
+          if (crossedCell && prevZ > cellCeil) {
+            p.x = prevX;
+            p.y = prevY;
+          } else {
+            p.z = cellCeil - 0.035;
+          }
+          impacted = true;
+          break;
+        }
+
+        // 2. Hostile projectile vs 3D Player volume
         if (p.owner !== 'player' && !player.isDead) {
           const dx = p.x - player.x;
           const dy = p.y - player.y;
           const hitR = p.radius + player.radius;
-          if (dx * dx + dy * dy <= hitR * hitR) {
+          if (
+            dx * dx + dy * dy <= hitR * hitR &&
+            p.z >= player.z - p.radius &&
+            p.z <= player.z + PLAYER_BODY_HEIGHT + p.radius
+          ) {
             const srcEnemy = this.enemies.getEnemyById(p.owner);
             const killerName = srcEnemy
               ? ENEMY_SPECS[srcEnemy.archetype].displayName
@@ -1198,6 +1606,7 @@ export class CombatManager {
           }
         }
 
+        // 3. Projectile vs 3D Enemy Anatomical Hit Zones
         for (let eIdx = 0; eIdx < enemyList.length; eIdx++) {
           const e = enemyList[eIdx];
           if (e.aiState === 'DEAD') continue;
@@ -1207,24 +1616,52 @@ export class CombatManager {
           const dy = p.y - e.y;
           const hitR = p.radius + e.radius;
           if (dx * dx + dy * dy <= hitR * hitR) {
+            const perp = Math.abs(-dx * dirY + dy * dirX);
+            const zone = classifyEnemyHitZone(
+              e,
+              p.z,
+              perp,
+              p.kind === 'bfg' || p.radius > 0.14
+            );
+            if (zone === 'miss') continue;
+
             const attacker =
               p.owner === 'player' ? 'player' : (this.enemies.getEnemyById(p.owner) ?? 'barrel');
 
+            const isPlayerHeadshot = p.owner === 'player' && zone === 'head';
+            const zoneMult =
+              p.owner === 'player' ? getHitZoneDamageMultiplier(zone, e.isBoss) : 1.0;
+
             const spec = ENEMY_SPECS[e.archetype];
-            this.particles.spawnBloodSplatter(p.x, p.y, p.z, spec.bloodColor, 11);
-            this.enemies.damageEnemy(
+            this.particles.spawnBloodSplatter(
+              p.x,
+              p.y,
+              p.z,
+              spec.bloodColor,
+              isPlayerHeadshot ? 24 : 11
+            );
+            if (isPlayerHeadshot) {
+              this.particles.spawnGoreGibs(p.x, p.y, p.z, spec.bloodColor, 5);
+            }
+
+            const killed = this.enemies.damageEnemy(
               e,
-              p.directDamage,
+              p.directDamage * zoneMult,
               dirX,
               dirY,
-              p.kind === 'bfg' ? 7.5 : 2.6,
+              p.kind === 'bfg' ? 7.5 : isPlayerHeadshot ? 3.4 : 2.6,
               attacker,
               enemyCb,
-              p.kind === 'bfg'
+              p.kind === 'bfg' || isPlayerHeadshot
             );
 
             if (p.owner === 'player') {
-              this.screenFx.hitmarkerTimer = 0.16;
+              if (isPlayerHeadshot) {
+                const distToPlayer = Math.hypot(player.x - e.x, player.y - e.y);
+                this.triggerHeadshotFeedback(killed, distToPlayer);
+              } else {
+                this.screenFx.hitmarkerTimer = Math.max(this.screenFx.hitmarkerTimer, 0.16);
+              }
             }
             impacted = true;
             break;
@@ -1232,16 +1669,21 @@ export class CombatManager {
         }
         if (impacted) break;
 
+        // 4. Projectile vs 3D Barrels
         for (let bIdx = 0; bIdx < this.barrels.length; bIdx++) {
           const b = this.barrels[bIdx];
           if (b.status !== 'intact' && b.status !== 'detonating') continue;
           const dx = p.x - b.x;
           const dy = p.y - b.y;
           const hitR = p.radius + b.radius;
-          if (dx * dx + dy * dy <= hitR * hitR) {
+          if (
+            dx * dx + dy * dy <= hitR * hitR &&
+            p.z >= b.z - p.radius &&
+            p.z <= b.z + 0.76 + p.radius
+          ) {
             this.damageBarrel(b, p.directDamage, false);
             if (p.owner === 'player') {
-              this.screenFx.hitmarkerTimer = 0.16;
+              this.screenFx.hitmarkerTimer = Math.max(this.screenFx.hitmarkerTimer, 0.16);
             }
             impacted = true;
             break;
@@ -1250,6 +1692,8 @@ export class CombatManager {
         if (impacted) break;
 
         if (this.isSolidForProjectile(p.x, p.y, world)) {
+          p.x -= p.vx * subDt;
+          p.y -= p.vy * subDt;
           impacted = true;
           break;
         }
@@ -1273,12 +1717,14 @@ export class CombatManager {
           for (let eIdx = 0; eIdx < enemyList.length; eIdx++) {
             const e = enemyList[eIdx];
             if (e.aiState === 'DEAD') continue;
-            const d = Math.hypot(e.x - p.x, e.y - p.y);
-            if (d <= p.splashRadius) {
-              const falloff = 1 - (d / p.splashRadius) * 0.6;
+            const eMidZ = e.zOffset + ENEMY_SPECS[e.archetype].scale * 0.5;
+            const horizD = Math.hypot(e.x - p.x, e.y - p.y);
+            const d3 = Math.hypot(horizD, (eMidZ - p.z) * 0.85);
+            if (d3 <= p.splashRadius) {
+              const falloff = 1 - (d3 / p.splashRadius) * 0.6;
               const dmg = p.splashDamage * falloff;
-              const kx = d > 0.01 ? (e.x - p.x) / d : dirX;
-              const ky = d > 0.01 ? (e.y - p.y) / d : dirY;
+              const kx = horizD > 0.01 ? (e.x - p.x) / horizD : dirX;
+              const ky = horizD > 0.01 ? (e.y - p.y) / horizD : dirY;
               this.enemies.damageEnemy(e, dmg, kx, ky, 8.5 * falloff, 'player', enemyCb, true);
               this.screenFx.hitmarkerTimer = 0.24;
             }
@@ -1287,10 +1733,10 @@ export class CombatManager {
           for (let bIdx = 0; bIdx < this.barrels.length; bIdx++) {
             const b = this.barrels[bIdx];
             if (b.status !== 'intact') continue;
-            const d = Math.hypot(b.x - p.x, b.y - p.y);
-            if (d <= p.splashRadius) {
-              const dmg = p.splashDamage * (1 - (d / p.splashRadius) * 0.65);
-              this.damageBarrel(b, dmg, true, d * 0.015);
+            const d3 = Math.hypot(b.x - p.x, b.y - p.y, (b.z + 0.38 - p.z) * 0.85);
+            if (d3 <= p.splashRadius) {
+              const dmg = p.splashDamage * (1 - (d3 / p.splashRadius) * 0.65);
+              this.damageBarrel(b, dmg, true, d3 * 0.015);
               this.screenFx.hitmarkerTimer = 0.24;
             }
           }
@@ -1379,19 +1825,23 @@ export class CombatManager {
         if (b.timer <= 0) {
           b.status = 'exploding';
           b.timer = 0;
-          this.particles.spawnBarrelExplosion(b.x, b.y);
+          this.particles.spawnBarrelExplosion(b.x, b.y, b.z);
           this.spawnTransientLight(b.x, b.y, 9.4, 16, 0.36);
           this.enemies.alertBySound(b.x, b.y, 19.5, world);
 
-          const playerDist = Math.hypot(player.x - b.x, player.y - b.y);
-          this.sound?.playBarrelExplosion(playerDist);
-          if (playerDist < 14) {
-            const prox = 1 - playerDist / 14;
+          const playerDist3D = Math.hypot(
+            player.x - b.x,
+            player.y - b.y,
+            (player.z - b.z) * 1.1
+          );
+          this.sound?.playBarrelExplosion(playerDist3D);
+          if (playerDist3D < 14) {
+            const prox = 1 - playerDist3D / 14;
             this.addShake(0.32 + prox * 0.95, 0.32);
           }
 
-          if (!player.isDead && playerDist < BARREL_SPLASH_RADIUS) {
-            const falloff = 1 - playerDist / BARREL_SPLASH_RADIUS;
+          if (!player.isDead && playerDist3D < BARREL_SPLASH_RADIUS) {
+            const falloff = 1 - playerDist3D / BARREL_SPLASH_RADIUS;
             const rawDmg = Math.round(BARREL_MAX_PLAYER_DAMAGE * falloff);
             if (rawDmg > 0) {
               this.applyPlayerDamage(
@@ -1408,12 +1858,13 @@ export class CombatManager {
           for (let eIdx = 0; eIdx < enemyList.length; eIdx++) {
             const e = enemyList[eIdx];
             if (e.aiState === 'DEAD') continue;
-            const ed = Math.hypot(e.x - b.x, e.y - b.y);
-            if (ed < BARREL_SPLASH_RADIUS) {
-              const falloff = 1 - ed / BARREL_SPLASH_RADIUS;
+            const horizEd = Math.hypot(e.x - b.x, e.y - b.y);
+            const ed3D = Math.hypot(horizEd, (e.zOffset - b.z) * 1.1);
+            if (ed3D < BARREL_SPLASH_RADIUS) {
+              const falloff = 1 - ed3D / BARREL_SPLASH_RADIUS;
               const dmg = BARREL_MAX_ENEMY_DAMAGE * falloff;
-              const kx = ed > 0.01 ? (e.x - b.x) / ed : 1;
-              const ky = ed > 0.01 ? (e.y - b.y) / ed : 0;
+              const kx = horizEd > 0.01 ? (e.x - b.x) / horizEd : 1;
+              const ky = horizEd > 0.01 ? (e.y - b.y) / horizEd : 0;
               this.enemies.damageEnemy(e, dmg, kx, ky, 7.6 * falloff, 'barrel', enemyCb);
               this.screenFx.hitmarkerTimer = 0.2;
             }
@@ -1423,11 +1874,11 @@ export class CombatManager {
             if (i === j) continue;
             const other = this.barrels[j];
             if (other.status !== 'intact') continue;
-            const dist = Math.hypot(other.x - b.x, other.y - b.y);
-            if (dist < BARREL_SPLASH_RADIUS) {
-              const falloff = 1 - dist / BARREL_SPLASH_RADIUS;
+            const dist3D = Math.hypot(other.x - b.x, other.y - b.y, (other.z - b.z) * 1.1);
+            if (dist3D < BARREL_SPLASH_RADIUS) {
+              const falloff = 1 - dist3D / BARREL_SPLASH_RADIUS;
               const splashDmg = BARREL_MAX_ENEMY_DAMAGE * falloff;
-              this.damageBarrel(other, splashDmg, true, 0.08 + dist * 0.028);
+              this.damageBarrel(other, splashDmg, true, 0.08 + dist3D * 0.028);
             }
           }
         }
@@ -1510,6 +1961,9 @@ export class CombatManager {
     for (let i = 0; i < this.pickups.length; i++) {
       const p = this.pickups[i];
       if (p.collected) continue;
+      if (player.z > p.baseZ + 0.65 || p.baseZ > player.z + PLAYER_BODY_HEIGHT + 0.15) {
+        continue;
+      }
 
       const dx = player.x - p.x;
       const dy = player.y - p.y;
@@ -1543,27 +1997,27 @@ export class CombatManager {
       case 'key_blue':
         if (player.keys.blue) return null;
         player.keys.blue = true;
-        return '🔑 ¡TARJETA DE ACCESO AZUL ADQUIRIDA!';
+        return 'ðŸ”‘ Â¡TARJETA DE ACCESO AZUL ADQUIRIDA!';
 
       case 'key_yellow':
         if (player.keys.yellow) return null;
         player.keys.yellow = true;
-        return '🔑 ¡TARJETA DE ACCESO AMARILLA ADQUIRIDA!';
+        return 'ðŸ”‘ Â¡TARJETA DE ACCESO AMARILLA ADQUIRIDA!';
 
       case 'key_red':
         if (player.keys.red) return null;
         player.keys.red = true;
-        return '🔑 ¡TARJETA DE ACCESO ROJA ADQUIRIDA!';
+        return 'ðŸ”‘ Â¡TARJETA DE ACCESO ROJA ADQUIRIDA!';
 
       case 'medkit_small':
         if (player.health >= player.maxHealth) return null;
         player.health = Math.min(player.maxHealth, player.health + 25);
-        return 'BOTIQUÍN DE CAMPO (+25 SALUD)';
+        return 'BOTIQUÃN DE CAMPO (+25 SALUD)';
 
       case 'medkit_large':
         if (player.health >= player.maxHealth) return null;
         player.health = Math.min(player.maxHealth, player.health + 50);
-        return 'UNIDAD MÉDICA UAC (+50 SALUD)';
+        return 'UNIDAD MÃ‰DICA UAC (+50 SALUD)';
 
       case 'armor_light':
         if (player.armor >= 100) return null;
@@ -1578,7 +2032,7 @@ export class CombatManager {
       case 'ammo_bullets':
         if (ammo.bullets >= ammo.maxBullets) return null;
         ammo.bullets = Math.min(ammo.maxBullets, ammo.bullets + 18);
-        return 'MUNICIÓN RECOGIDA (+18 BALAS)';
+        return 'MUNICIÃ“N RECOGIDA (+18 BALAS)';
 
       case 'ammo_shells':
         if (ammo.shells >= ammo.maxShells) return null;
@@ -1588,14 +2042,14 @@ export class CombatManager {
       case 'ammo_cells':
         if (ammo.cells >= ammo.maxCells) return null;
         ammo.cells = Math.min(ammo.maxCells, ammo.cells + 40);
-        return 'BATERÍA DE ENERGÍA (+40 CÉLULAS)';
+        return 'BATERÃA DE ENERGÃA (+40 CÃ‰LULAS)';
 
       case 'weapon_chainsaw': {
         const wasNew = !player.unlockedWeapons[WeaponId.CHAINSAW];
         player.unlockedWeapons[WeaponId.CHAINSAW] = true;
         if (wasNew) {
           this.requestWeaponSwitch(WeaponId.CHAINSAW, player);
-          return '¡MOTOSIERRA DE PLASMA ADQUIRIDA!';
+          return 'Â¡MOTOSIERRA DE PLASMA ADQUIRIDA!';
         }
         return null;
       }
@@ -1607,7 +2061,7 @@ export class CombatManager {
         ammo.shells = Math.min(ammo.maxShells, ammo.shells + 8);
         if (wasNew) {
           this.requestWeaponSwitch(WeaponId.SHOTGUN, player);
-          return '¡ESCOPETA DE COMBATE ADQUIRIDA! (+8 CARTUCHOS)';
+          return 'Â¡ESCOPETA DE COMBATE ADQUIRIDA! (+8 CARTUCHOS)';
         }
         return 'ESCOPETA RECOGIDA (+8 CARTUCHOS)';
       }
@@ -1619,7 +2073,7 @@ export class CombatManager {
         ammo.bullets = Math.min(ammo.maxBullets, ammo.bullets + 30);
         if (wasNew) {
           this.requestWeaponSwitch(WeaponId.CHAINGUN, player);
-          return '¡AMETRALLADORA ROTATORIA ADQUIRIDA! (+30 BALAS)';
+          return 'Â¡AMETRALLADORA ROTATORIA ADQUIRIDA! (+30 BALAS)';
         }
         return 'CHAINGUN RECOGIDA (+30 BALAS)';
       }
@@ -1631,9 +2085,9 @@ export class CombatManager {
         ammo.cells = Math.min(ammo.maxCells, ammo.cells + 40);
         if (wasNew) {
           this.requestWeaponSwitch(WeaponId.PLASMA, player);
-          return '¡RIFLE DE PLASMA UAC ADQUIRIDO! (+40 CÉLULAS)';
+          return 'Â¡RIFLE DE PLASMA UAC ADQUIRIDO! (+40 CÃ‰LULAS)';
         }
-        return 'RIFLE DE PLASMA (+40 CÉLULAS)';
+        return 'RIFLE DE PLASMA (+40 CÃ‰LULAS)';
       }
 
       case 'weapon_bfg': {
@@ -1643,9 +2097,9 @@ export class CombatManager {
         ammo.cells = Math.min(ammo.maxCells, ammo.cells + 60);
         if (wasNew) {
           this.requestWeaponSwitch(WeaponId.BFG, player);
-          return '¡CAÑÓN BFG-X 9000 DESBLOQUEADO! (+60 CÉLULAS)';
+          return 'Â¡CAÃ‘Ã“N BFG-X 9000 DESBLOQUEADO! (+60 CÃ‰LULAS)';
         }
-        return 'CÉLULA DE NÚCLEO BFG-X (+60 CÉLULAS)';
+        return 'CÃ‰LULA DE NÃšCLEO BFG-X (+60 CÃ‰LULAS)';
       }
     }
   }
@@ -1686,6 +2140,10 @@ export class CombatManager {
     }
     fx.bfgFlash = Math.max(0, fx.bfgFlash - dt * 1.6);
     fx.hitmarkerTimer = Math.max(0, fx.hitmarkerTimer - dt);
+    if (fx.hitmarkerTimer <= 0) {
+      fx.hitmarkerCrit = false;
+    }
+    fx.headshotBannerTimer = Math.max(0, fx.headshotBannerTimer - dt);
     fx.weaponGrinTimer = Math.max(0, fx.weaponGrinTimer - dt);
     fx.ouchTimer = Math.max(0, fx.ouchTimer - dt);
 
@@ -1815,7 +2273,7 @@ export class CombatManager {
       this.frameBillboards.push({
         x: mp.x,
         y: mp.y,
-        zOffset: 0,
+        zOffset: mp.z,
         scale,
         spriteId,
         fullBright: false,
@@ -1831,7 +2289,7 @@ export class CombatManager {
       this.frameBillboards.push({
         x: p.x,
         y: p.y,
-        zOffset: bob,
+        zOffset: p.baseZ + bob,
         scale: p.kind.startsWith('weapon_') ? 0.72 : 0.58,
         spriteId: p.spriteId,
         fullBright: isSpecial,
@@ -1854,7 +2312,7 @@ export class CombatManager {
         this.frameBillboards.push({
           x: b.x,
           y: b.y,
-          zOffset: 0.02,
+          zOffset: b.z + 0.02,
           scale: 1.05 + stage * 0.14,
           spriteId: expSprite,
           fullBright: true,
@@ -1864,7 +2322,7 @@ export class CombatManager {
         this.frameBillboards.push({
           x: b.x,
           y: b.y,
-          zOffset: 0,
+          zOffset: b.z,
           scale: 0.78,
           spriteId: idleBarrelSprite,
           fullBright: false,
@@ -1919,10 +2377,11 @@ export class CombatManager {
           break;
       }
 
+      const projFloorZ = this.sampleMapFloorZ(pr.x, pr.y);
       this.frameBillboards.push({
         x: pr.x,
         y: pr.y,
-        zOffset: Math.max(0.08, pr.z - scale * 0.42),
+        zOffset: Math.max(projFloorZ - scale * 0.35, pr.z - scale * 0.5),
         scale,
         spriteId,
         fullBright: true,

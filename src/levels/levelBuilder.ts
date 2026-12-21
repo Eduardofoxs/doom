@@ -54,6 +54,12 @@ export function buildAndValidateLevel(spec: LevelBlueprintSpec): LevelMap {
   const lightGrid = new Uint8Array(size);
   const doorKindGrid = new Uint8Array(size);
   const lightFxGrid = new Uint8Array(size);
+  const floorHeightGrid = new Float32Array(size);
+  const ceilHeightGrid = new Float32Array(size);
+  ceilHeightGrid.fill(1.0);
+  const lowerWallGrid = new Uint8Array(size);
+  const upperWallGrid = new Uint8Array(size);
+  const stairGrid = new Uint8Array(size);
 
   let spawnX = 2.5;
   let spawnY = 2.5;
@@ -342,6 +348,11 @@ export function buildAndValidateLevel(spec: LevelBlueprintSpec): LevelMap {
     floorGrid,
     ceilGrid,
     lightGrid,
+    floorHeightGrid,
+    ceilHeightGrid,
+    lowerWallGrid,
+    upperWallGrid,
+    stairGrid,
     spawnX,
     spawnY,
     spawnAngle: 0,

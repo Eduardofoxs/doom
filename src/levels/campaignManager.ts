@@ -51,6 +51,12 @@ function pct(value: number, total: number): number {
   return Math.min(100, Math.round((value / total) * 100));
 }
 
+function sampleSpawnFloorZ(map: LevelMap): number {
+  const gx = Math.max(0, Math.min(map.width - 1, map.spawnX | 0));
+  const gy = Math.max(0, Math.min(map.height - 1, map.spawnY | 0));
+  return map.floorHeightGrid[(gy << map.widthShift) + gx] ?? 0;
+}
+
 export function formatTimeMMSS(seconds: number): string {
   const total = Math.max(0, Math.floor(seconds));
   const mins = Math.floor(total / 60);
@@ -199,9 +205,15 @@ export class CampaignManager {
 
     // Carry over player inventory, resetting only sector security keycards and position
     const nextMap = this.getCurrentMap();
+    const spawnZ = sampleSpawnFloorZ(nextMap);
     player.x = nextMap.spawnX;
     player.y = nextMap.spawnY;
+    player.z = spawnZ;
+    player.vz = 0;
+    player.viewZOffset = 0;
+    player.eyeZ = spawnZ + 0.5;
     player.angle = nextMap.spawnAngle;
+    player.pitch = 0;
     player.velX = 0;
     player.velY = 0;
     player.keys = { blue: false, yellow: false, red: false };
@@ -221,9 +233,15 @@ export class CampaignManager {
     this.sectorElapsedSec = 0;
 
     const targetMap = this.getCurrentMap();
+    const spawnZ = sampleSpawnFloorZ(targetMap);
     player.x = targetMap.spawnX;
     player.y = targetMap.spawnY;
+    player.z = spawnZ;
+    player.vz = 0;
+    player.viewZOffset = 0;
+    player.eyeZ = spawnZ + 0.5;
     player.angle = targetMap.spawnAngle;
+    player.pitch = 0;
     player.velX = 0;
     player.velY = 0;
     player.keys = { blue: false, yellow: false, red: false };
@@ -313,9 +331,15 @@ export class CampaignManager {
     }
 
     const map = this.getCurrentMap();
+    const spawnZ = sampleSpawnFloorZ(map);
     player.x = map.spawnX;
     player.y = map.spawnY;
+    player.z = spawnZ;
+    player.vz = 0;
+    player.viewZOffset = 0;
+    player.eyeZ = spawnZ + 0.5;
     player.angle = map.spawnAngle;
+    player.pitch = 0;
     player.velX = 0;
     player.velY = 0;
     player.health = Math.max(50, saved.health);
@@ -346,9 +370,15 @@ export class CampaignManager {
     this.sectorElapsedSec = 0;
 
     const map = this.getCurrentMap();
+    const spawnZ = sampleSpawnFloorZ(map);
     player.x = map.spawnX;
     player.y = map.spawnY;
+    player.z = spawnZ;
+    player.vz = 0;
+    player.viewZOffset = 0;
+    player.eyeZ = spawnZ + 0.5;
     player.angle = map.spawnAngle;
+    player.pitch = 0;
     player.velX = 0;
     player.velY = 0;
     player.isDead = false;
