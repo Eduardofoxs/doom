@@ -1,5 +1,5 @@
 import { DOOR_CODE, PlayerState, TextureId } from '../types';
-import { World } from './world';
+import { MAX_STEP_HEIGHT, World } from './world';
 
 const CELL_PX = 8; // 32 * 8 = 256x256 crisp tactical Automap
 
@@ -42,7 +42,9 @@ export class AutomapOverlay {
       '<span style="color:#ffd43b">■ AMARILLA</span>' +
       '<span style="color:#ff4d4a">■ ROJA</span>' +
       '<span style="color:#66ff99">■ SALIDA</span>' +
-      '<span style="color:#c86bff">■ PORTAL</span>';
+      '<span style="color:#c86bff">■ PORTAL</span>' +
+      '<span style="color:#9ac0dc">≡ ESCALERA</span>' +
+      '<span style="color:#526b84">▒ DESNIVEL</span>';
 
     this.wrapper.append(this.titleEl, this.canvas, legend);
     container.appendChild(this.wrapper);
@@ -72,6 +74,8 @@ export class AutomapOverlay {
     const explored = world.exploredGrid;
     const wallGrid = map.wallGrid;
     const floorGrid = map.floorGrid;
+    const floorHeightGrid = map.floorHeightGrid;
+    const stairGrid = map.stairGrid;
     const doorKinds = map.doorKindGrid;
 
     this.titleEl.textContent = `${map.name} // SECRETOS ${world.getSecretsFound()}/${world.getSecretsTotal()}`;
@@ -130,16 +134,67 @@ export class AutomapOverlay {
           }
           ctx.fillRect(px, py, CELL_PX, CELL_PX);
         } else {
-          // Explored walkable floor
+          // Explored walkable floor with subtle 2.5D elevation & basement tinting
           const fl = floorGrid[idx];
+          const fH = floorHeightGrid[idx];
           if (fl === TextureId.ACID) {
-            ctx.fillStyle = '#1c542d';
+            ctx.fillStyle = fH < -0.25 ? '#123820' : '#1c542d';
           } else if (fl === TextureId.LAVA) {
-            ctx.fillStyle = '#782514';
+            ctx.fillStyle = fH < -0.25 ? '#591a0d' : '#782514';
+          } else if (fH < -0.05) {
+            // Sunken basements & trenches: cooler darker abyssal slate
+            const depth = Math.min(1, -fH / 0.85);
+            const r = Math.round(21 - depth * 9);
+            const g = Math.round(26 - depth * 11);
+            const b = Math.round(37 - depth * 9);
+            ctx.fillStyle = `rgb(${r},${g},${b})`;
+          } else if (fH > 0.05) {
+            // Elevated catwalks, platforms & balconies: subtly brighter steel tint
+            const elev = Math.min(1, fH / 0.85);
+            const r = Math.round(28 + elev * 24);
+            const g = Math.round(36 + elev * 30);
+            const b = Math.round(47 + elev * 35);
+            ctx.fillStyle = `rgb(${r},${g},${b})`;
           } else {
             ctx.fillStyle = '#191f28';
           }
           ctx.fillRect(px, py, CELL_PX, CELL_PX);
+
+          // Subtle stair tread hatch lines (1 = E/W treads, 2 = N/S treads)
+          const stairDir = stairGrid[idx];
+          if (stairDir === 1) {
+            ctx.fillStyle = 'rgba(155, 200, 228, 0.34)';
+            ctx.fillRect(px + 1, py + 1, 1, CELL_PX - 2);
+            ctx.fillRect(px + 4, py + 1, 1, CELL_PX - 2);
+            ctx.fillRect(px + 6, py + 1, 1, CELL_PX - 2);
+          } else if (stairDir === 2) {
+            ctx.fillStyle = 'rgba(155, 200, 228, 0.34)';
+            ctx.fillRect(px + 1, py + 1, CELL_PX - 2, 1);
+            ctx.fillRect(px + 1, py + 4, CELL_PX - 2, 1);
+            ctx.fillRect(px + 1, py + 6, CELL_PX - 2, 1);
+          }
+
+          // Subtle contour rims along height drops / ledges facing explored walkable neighbors
+          const checkContourEdge = (nx: number, ny: number, rx: number, ry: number, rw: number, rh: number): void => {
+            if (nx < 0 || nx >= w || ny < 0 || ny >= h) return;
+            const nIdx = (ny << shift) + nx;
+            if (!explored[nIdx] || wallGrid[nIdx] !== TextureId.NONE) return;
+            const drop = fH - floorHeightGrid[nIdx];
+            if (drop > MAX_STEP_HEIGHT) {
+              // Steep ledge / un-climbable drop edge
+              ctx.fillStyle = 'rgba(220, 182, 108, 0.42)';
+              ctx.fillRect(rx, ry, rw, rh);
+            } else if (drop > 0.12 && stairDir === 0 && stairGrid[nIdx] === 0) {
+              // Subtle platform or recessed-pit step rim
+              ctx.fillStyle = 'rgba(135, 172, 200, 0.2)';
+              ctx.fillRect(rx, ry, rw, rh);
+            }
+          };
+
+          checkContourEdge(x, y - 1, px, py, CELL_PX, 1);
+          checkContourEdge(x, y + 1, px, py + CELL_PX - 1, CELL_PX, 1);
+          checkContourEdge(x - 1, y, px, py, 1, CELL_PX);
+          checkContourEdge(x + 1, y, px + CELL_PX - 1, py, 1, CELL_PX);
         }
       }
     }
