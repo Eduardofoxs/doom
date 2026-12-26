@@ -467,9 +467,15 @@ export interface ScreenFxState {
   visorDrops: VisorBloodDrop[];
 }
 
+export type EasterEggAttachment = 'squad_photo' | 'runic_helmet';
+
 export interface TerminalLog {
   title: string;
   body: string;
+  /** Optional procedural pixel-art illustration rendered alongside Easter Egg logs */
+  attachment?: EasterEggAttachment;
+  /** Optional tactical radio reaction ID triggered shortly after reading this terminal */
+  radioTriggerId?: string;
 }
 
 export interface LevelZone {

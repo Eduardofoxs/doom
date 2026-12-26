@@ -1,12 +1,14 @@
-import {
-  CAMPAIGN_INTRO_TEXT,
-  CAMPAIGN_VICTORY_EPILOGUE,
-  LEVEL_NARRATIVES,
-  LevelNarrative
-} from '../story/campaignStory';
+import { LevelNarrative } from '../story/campaignStory';
 import { AmmoPool, LevelMap, PlayerState, WeaponId } from '../types';
 import { SavedCampaignState } from '../ui/saveSystem';
-import { createCampaignLevels } from './campaignLevels';
+import {
+  CampaignWorldDescriptor,
+  CampaignWorldId,
+  getWorldDescriptor,
+  isWorldPlayable,
+  resolveWorldModule,
+  WorldModulePayload
+} from './worlds';
 
 export interface SectorStatsSummary {
   levelNumber: number;
@@ -36,6 +38,8 @@ export interface CampaignVictorySummary {
   secretPct: number;
   totalTimeSec: number;
   epilogueText: string;
+  cliffhangerTitle?: string;
+  cliffhangerText?: string;
 }
 
 interface PlayerCarryoverSnapshot {
@@ -72,18 +76,43 @@ export function formatTimeMMSS(seconds: number): string {
  * - Aggregates Intermission and Total Campaign Victory statistics
  */
 export class CampaignManager {
-  private readonly levels: LevelMap[];
+  private activeWorld: CampaignWorldDescriptor;
+  private activeModule: WorldModulePayload;
+  private levels: LevelMap[];
   private currentIndex = 0;
   private sectorElapsedSec = 0;
   private readonly completedStats: SectorStatsSummary[] = [];
   private sectorEntryCheckpoint: PlayerCarryoverSnapshot | null = null;
 
-  constructor() {
-    this.levels = createCampaignLevels();
+  constructor(initialWorldId: CampaignWorldId = 'world_1_phobos') {
+    this.activeWorld = getWorldDescriptor(initialWorldId);
+    this.activeModule = resolveWorldModule(this.activeWorld.id);
+    this.levels = this.activeModule.createLevels();
+  }
+
+  getActiveWorld(): CampaignWorldDescriptor {
+    return this.activeWorld;
+  }
+
+  /**
+   * Cleanly hot-swaps to any playable World module (World 1 today; Worlds 2..6 expansions)
+   * without touching the raycaster, physics, audio or HUD subsystems.
+   */
+  loadWorldModule(worldId: CampaignWorldId): boolean {
+    const desc = getWorldDescriptor(worldId);
+    if (!isWorldPlayable(desc)) return false;
+    this.activeWorld = desc;
+    this.activeModule = resolveWorldModule(desc.id);
+    this.levels = this.activeModule.createLevels();
+    this.currentIndex = 0;
+    this.sectorElapsedSec = 0;
+    this.completedStats.length = 0;
+    this.sectorEntryCheckpoint = null;
+    return true;
   }
 
   getIntroText(): string {
-    return CAMPAIGN_INTRO_TEXT;
+    return this.activeModule.introText;
   }
 
   getCurrentIndex(): number {
@@ -99,7 +128,7 @@ export class CampaignManager {
   }
 
   getCurrentNarrative(): LevelNarrative {
-    return LEVEL_NARRATIVES[this.currentIndex];
+    return this.activeModule.narratives[this.currentIndex];
   }
 
   tickSectorTime(dt: number): void {
@@ -306,7 +335,9 @@ export class CampaignManager {
       maxSecrets: sumMaxSecrets,
       secretPct: pct(sumSecrets, sumMaxSecrets),
       totalTimeSec: sumTime,
-      epilogueText: CAMPAIGN_VICTORY_EPILOGUE
+      epilogueText: this.activeModule.victoryEpilogue,
+      cliffhangerTitle: this.activeModule.cliffhangerTitle,
+      cliffhangerText: this.activeModule.cliffhangerText
     };
   }
 

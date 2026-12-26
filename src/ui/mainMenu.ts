@@ -1,6 +1,12 @@
 import { ProceduralSoundEngine } from '../audio/soundEngine';
 import { GameLoop } from '../engine/gameLoop';
 import { formatTimeMMSS } from '../levels/campaignManager';
+import {
+  CAMPAIGN_WORLDS,
+  CampaignWorldDescriptor,
+  isWorldPlayable,
+  WEAPON_EVOLUTION_CHAIN
+} from '../levels/worlds';
 import { CAMPAIGN_INTRO_TEXT, LEVEL_NARRATIVES } from '../story/campaignStory';
 import { InputManager } from '../input/inputManager';
 import { DifficultyLevel } from '../types';
@@ -45,6 +51,7 @@ interface EmberParticle {
 
 type ActiveSubView =
   | 'home'
+  | 'worlds'
   | 'briefing'
   | 'levels'
   | 'settings'
@@ -119,7 +126,11 @@ export class MainMenu {
       if (e.code === 'Escape' && this.activeView !== 'home') {
         e.preventDefault();
         this.sound.playUiClick();
-        this.renderView('home');
+        if (this.activeView === 'briefing') {
+          this.renderView('worlds');
+        } else {
+          this.renderView('home');
+        }
       }
     });
   }
@@ -186,6 +197,9 @@ export class MainMenu {
       case 'home':
         this.contentSlot.appendChild(this.buildHomeView());
         break;
+      case 'worlds':
+        this.contentSlot.appendChild(this.buildWorldsCampaignView());
+        break;
       case 'briefing':
         this.contentSlot.appendChild(this.buildBriefingView());
         break;
@@ -241,7 +255,7 @@ export class MainMenu {
         <div class="pb-mm-primary-stack" id="pb-mm-modes"></div>
 
         <div class="pb-mm-sec-grid">
-          <button type="button" id="pb-mm-levels" class="pb-mm-btn pb-mm-sec pb-ui-btn">🗺 SELECCIONAR NIVEL</button>
+          <button type="button" id="pb-mm-levels" class="pb-mm-btn pb-mm-sec pb-ui-btn">🗺 ELEGIR SECTOR (M1)</button>
           <button type="button" id="pb-mm-settings" class="pb-mm-btn pb-mm-sec pb-ui-btn">⚙ AJUSTES</button>
           <button type="button" id="pb-mm-scores" class="pb-mm-btn pb-mm-sec pb-ui-btn">🏆 PUNTUACIONES</button>
           <button type="button" id="pb-mm-controls" class="pb-mm-btn pb-mm-sec pb-ui-btn">🎮 CONTROLES / CRÉDITOS</button>
@@ -276,13 +290,13 @@ export class MainMenu {
     const modeDescriptors: MenuModeDescriptor[] = [
       {
         id: 'new_campaign',
-        label: '▶ NUEVA CAMPAÑA',
-        badge: '4 SECTORES',
+        label: '▶ SELECCIÓN DE CAMPAÑA',
+        badge: 'SAGA 6 MUNDOS',
         enabled: true,
         primary: true,
         onSelect: () => {
           this.sound.playUiConfirm();
-          this.renderView('briefing');
+          this.renderView('worlds');
         }
       },
       {
@@ -345,6 +359,101 @@ export class MainMenu {
     return wrap;
   }
 
+  private buildWorldsCampaignView(): HTMLElement {
+    const prof = DIFFICULTY_PROFILES[this.selectedDifficulty];
+
+    const card = document.createElement('div');
+    card.className = 'pb-mm-subcard pb-mm-worlds-card pb-modal-card';
+
+    const chainHtml = WEAPON_EVOLUTION_CHAIN.map(
+      (step, idx) =>
+        `<span class="pb-mm-wpn-step" style="border-color:${step.color};color:${step.color}">${step.label}</span>` +
+        (idx < WEAPON_EVOLUTION_CHAIN.length - 1
+          ? '<span class="pb-mm-wpn-arrow">➔</span>'
+          : '')
+    ).join('');
+
+    card.innerHTML = `
+      <div class="pb-mm-sub-tag">SELECCIÓN DE CAMPAÑA // DIFICULTAD: ${prof.label}</div>
+      <div class="pb-mm-sub-title">SAGA DE 6 MUNDOS — PHOBOS BREACH</div>
+      <div class="pb-mm-wpn-chain-box">
+        <div class="pb-mm-wpn-chain-lbl">PROGRESIÓN DE ARSENAL EN LA SAGA</div>
+        <div class="pb-mm-wpn-chain-row">${chainHtml}</div>
+      </div>
+      <div class="pb-mm-world-list" id="pb-mm-world-list"></div>
+      <button type="button" id="pb-mm-worlds-back" class="pb-mm-back-btn pb-ui-btn">← VOLVER AL MENÚ PRINCIPAL</button>
+    `;
+
+    const listEl = card.querySelector('#pb-mm-world-list') as HTMLElement;
+    for (const world of CAMPAIGN_WORLDS) {
+      listEl.appendChild(this.buildWorldChapterCard(world));
+    }
+
+    this.bindBtn(card.querySelector('#pb-mm-worlds-back') as HTMLButtonElement, () => {
+      this.sound.playUiClick();
+      this.renderView('home');
+    });
+
+    return card;
+  }
+
+  private buildWorldChapterCard(world: CampaignWorldDescriptor): HTMLElement {
+    const playable = isWorldPlayable(world);
+    const el = document.createElement('div');
+    el.className = `pb-mm-world-item ${playable ? 'pb-world-playable' : 'pb-world-locked'}`;
+    el.style.setProperty('--pb-w-accent', world.accentColor);
+
+    const arsenalChips = world.arsenalPreview
+      .map((w) => `<span class="pb-mm-arsenal-chip">${w}</span>`)
+      .join('');
+
+    el.innerHTML = `
+      <div class="pb-mm-world-top">
+        <div class="pb-mm-world-titles">
+          <div class="pb-mm-world-code">${world.code} // ${world.title}</div>
+          <div class="pb-mm-world-sub">${world.subtitle}</div>
+        </div>
+        <span class="pb-mm-world-badge ${playable ? 'pb-wb-live' : 'pb-wb-exp'}">
+          ${playable ? `★ ${world.expansionStatusLabel}` : `🔒 ${world.expansionStatusLabel}`}
+        </span>
+      </div>
+      <div class="pb-mm-world-meta">
+        <span class="pb-mm-world-tier">⚡ ${world.weaponTierLabel}</span>
+        <span class="pb-mm-world-sec">${world.sectorSummary}</span>
+      </div>
+      <p class="pb-mm-world-desc">${world.aestheticDesc}</p>
+      <div class="pb-mm-arsenal-row">${arsenalChips}</div>
+      ${
+        playable
+          ? `
+        <div class="pb-mm-world-actions">
+          <button type="button" class="pb-mm-btn pb-mm-cta pb-ui-btn pb-w-play-btn">
+            <span class="pb-mm-btn-main">▶ INICIAR ${world.code}</span>
+            <small class="pb-mm-btn-badge">CAMPAÑA COMPLETA</small>
+          </button>
+          <button type="button" class="pb-mm-btn pb-mm-sec pb-ui-btn pb-w-sec-btn">🗺 SECTORES (1–4)</button>
+        </div>
+      `
+          : ''
+      }
+    `;
+
+    if (playable) {
+      const playBtn = el.querySelector('.pb-w-play-btn') as HTMLButtonElement;
+      const secBtn = el.querySelector('.pb-w-sec-btn') as HTMLButtonElement;
+      this.bindBtn(playBtn, () => {
+        this.sound.playUiConfirm();
+        this.renderView('briefing');
+      });
+      this.bindBtn(secBtn, () => {
+        this.sound.playUiClick();
+        this.renderView('levels');
+      });
+    }
+
+    return el;
+  }
+
   private buildBriefingView(): HTMLElement {
     const prof = DIFFICULTY_PROFILES[this.selectedDifficulty];
     const firstSector = LEVEL_NARRATIVES[0];
@@ -367,7 +476,7 @@ export class MainMenu {
           <span class="pb-mm-btn-main">▶ SALTAR / DESPLEGAR EN FOBOS</span>
           <small class="pb-mm-btn-badge">ENTER / ESPACIO</small>
         </button>
-        <button type="button" id="pb-mm-brief-back" class="pb-mm-back-btn pb-ui-btn">← VOLVER AL MENÚ</button>
+        <button type="button" id="pb-mm-brief-back" class="pb-mm-back-btn pb-ui-btn">← VOLVER A SELECCIÓN DE CAMPAÑA (6 MUNDOS)</button>
       </div>
     `;
 
@@ -376,7 +485,7 @@ export class MainMenu {
     });
     this.bindBtn(card.querySelector('#pb-mm-brief-back') as HTMLButtonElement, () => {
       this.sound.playUiClick();
-      this.renderView('home');
+      this.renderView('worlds');
     });
 
     return card;
@@ -394,10 +503,13 @@ export class MainMenu {
     const card = document.createElement('div');
     card.className = 'pb-mm-subcard pb-modal-card';
     card.innerHTML = `
-      <div class="pb-mm-sub-tag">DESPLIEGUE DIRECTO // DIFICULTAD: ${prof.label}</div>
-      <div class="pb-mm-sub-title">SELECCIONAR SECTOR</div>
+      <div class="pb-mm-sub-tag">MUNDO 01: ESTACIÓN FOBOS // DIFICULTAD: ${prof.label}</div>
+      <div class="pb-mm-sub-title">SELECCIONAR SECTOR (1–4)</div>
       <div class="pb-mm-lvl-list" id="pb-mm-lvl-list"></div>
-      <button type="button" id="pb-mm-lvl-back" class="pb-mm-back-btn pb-ui-btn">← VOLVER AL MENÚ PRINCIPAL</button>
+      <div class="pb-mm-sub-actions">
+        <button type="button" id="pb-mm-lvl-worlds" class="pb-mm-back-btn pb-ui-btn" style="border-color:rgba(120,255,170,0.45);color:#b8ffd2">🌌 VER SAGA COMPLETA (6 MUNDOS)</button>
+        <button type="button" id="pb-mm-lvl-back" class="pb-mm-back-btn pb-ui-btn">← VOLVER AL MENÚ PRINCIPAL</button>
+      </div>
     `;
 
     const listEl = card.querySelector('#pb-mm-lvl-list') as HTMLElement;
@@ -426,6 +538,10 @@ export class MainMenu {
       listEl.appendChild(row);
     }
 
+    this.bindBtn(card.querySelector('#pb-mm-lvl-worlds') as HTMLButtonElement, () => {
+      this.sound.playUiClick();
+      this.renderView('worlds');
+    });
     this.bindBtn(card.querySelector('#pb-mm-lvl-back') as HTMLButtonElement, () => {
       this.sound.playUiClick();
       this.renderView('home');
@@ -859,6 +975,163 @@ export class MainMenu {
       }
       .pb-mm-subcard {
         width: min(520px, 94vw);
+      }
+      .pb-mm-worlds-card {
+        width: min(610px, 95vw);
+      }
+      .pb-mm-wpn-chain-box {
+        padding: 7px 10px;
+        background: rgba(18, 15, 28, 0.85);
+        border: 1px solid rgba(240, 178, 84, 0.28);
+        border-radius: 4px;
+        display: flex;
+        flex-direction: column;
+        align-items: center;
+        gap: 5px;
+      }
+      .pb-mm-wpn-chain-lbl {
+        font-size: 8.5px;
+        font-weight: 800;
+        letter-spacing: 1.1px;
+        color: #bfb3a3;
+      }
+      .pb-mm-wpn-chain-row {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        justify-content: center;
+        gap: 4px;
+      }
+      .pb-mm-wpn-step {
+        font-size: 8.8px;
+        font-weight: 800;
+        letter-spacing: 0.6px;
+        padding: 2px 6px;
+        border: 1px solid currentColor;
+        border-radius: 3px;
+        background: rgba(8, 8, 14, 0.72);
+      }
+      .pb-mm-wpn-arrow {
+        font-size: 9px;
+        color: rgba(240, 178, 84, 0.75);
+      }
+      .pb-mm-world-list {
+        display: flex;
+        flex-direction: column;
+        gap: 8px;
+        max-height: min(56dvh, 430px);
+        overflow-y: auto;
+        padding-right: 3px;
+      }
+      .pb-mm-world-item {
+        padding: 10px 12px;
+        background: rgba(22, 18, 32, 0.92);
+        border: 1px solid rgba(215, 198, 175, 0.26);
+        border-left: 4px solid var(--pb-w-accent, #f0b254);
+        border-radius: 5px;
+        display: flex;
+        flex-direction: column;
+        gap: 6px;
+      }
+      .pb-mm-world-item.pb-world-playable {
+        background: linear-gradient(145deg, rgba(16, 32, 26, 0.94), rgba(20, 18, 32, 0.95));
+        border-color: rgba(120, 255, 170, 0.58);
+        border-left: 4px solid #78ffaa;
+        box-shadow: 0 4px 18px rgba(78, 242, 170, 0.14);
+      }
+      .pb-mm-world-item.pb-world-locked {
+        opacity: 0.88;
+      }
+      .pb-mm-world-top {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: flex-start;
+        justify-content: space-between;
+        gap: 6px;
+      }
+      .pb-mm-world-titles {
+        display: flex;
+        flex-direction: column;
+        gap: 1px;
+      }
+      .pb-mm-world-code {
+        font-size: 12.5px;
+        font-weight: 900;
+        letter-spacing: 0.9px;
+        color: #fff3df;
+      }
+      .pb-mm-world-item.pb-world-playable .pb-mm-world-code {
+        color: #a8ffd0;
+      }
+      .pb-mm-world-sub {
+        font-size: 9.5px;
+        color: #c2b6a6;
+      }
+      .pb-mm-world-badge {
+        font-size: 8.5px;
+        font-weight: 800;
+        letter-spacing: 0.6px;
+        padding: 2px 7px;
+        border-radius: 3px;
+        white-space: nowrap;
+      }
+      .pb-wb-live {
+        background: rgba(32, 118, 68, 0.9);
+        border: 1px solid #78ffaa;
+        color: #eafff2;
+      }
+      .pb-wb-exp {
+        background: rgba(42, 26, 48, 0.88);
+        border: 1px solid rgba(240, 178, 84, 0.48);
+        color: #ffd685;
+      }
+      .pb-mm-world-meta {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        justify-content: space-between;
+        gap: 6px;
+        font-size: 9.5px;
+      }
+      .pb-mm-world-tier {
+        font-weight: 800;
+        color: var(--pb-w-accent, #ffd166);
+        letter-spacing: 0.5px;
+      }
+      .pb-mm-world-sec {
+        color: #cfc4b4;
+        font-weight: 700;
+      }
+      .pb-mm-world-desc {
+        margin: 0;
+        font-size: 10px;
+        line-height: 1.42;
+        color: #ddd4c7;
+      }
+      .pb-mm-arsenal-row {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 4px;
+      }
+      .pb-mm-arsenal-chip {
+        font-size: 8.5px;
+        font-weight: 700;
+        padding: 2px 6px;
+        background: rgba(10, 10, 18, 0.78);
+        border: 1px solid rgba(220, 205, 185, 0.24);
+        border-radius: 3px;
+        color: #efe5d6;
+      }
+      .pb-mm-world-actions {
+        display: grid;
+        grid-template-columns: 1.5fr 1fr;
+        gap: 6px;
+        margin-top: 3px;
+      }
+      @media (max-width: 520px) {
+        .pb-mm-world-actions {
+          grid-template-columns: 1fr;
+        }
       }
       .pb-mm-diff-box {
         display: flex;

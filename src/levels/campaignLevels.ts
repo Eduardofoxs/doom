@@ -1,4 +1,8 @@
-import { LEVEL_NARRATIVES } from '../story/campaignStory';
+import {
+  ANCIENT_CATACOMB_ALTAR_LOG,
+  LEVEL_NARRATIVES,
+  MATEO_SECRET_LOCKER_LOG
+} from '../story/campaignStory';
 import { LevelMap, LightFxKind, TextureId } from '../types';
 import { buildAndValidateLevel } from './levelBuilder';
 
@@ -36,7 +40,7 @@ function buildLevel1Hangar(): LevelMap {
       '#......D......GoooooooD........#', // 5  (Hangar doors at 7,5 & 22,5)
       '#......F......GoooooooF........#', // 6
       '########..#...#ooooooo#..#..#..#', // 7
-      '#PP....#......#ooooooo#........#', // 8
+      '#PT....#......#ooooooo#........#', // 8  (Easter Egg 1: Mateo's Secret Locker Terminal 'T' at 2,8)
       '#.,~~,.#......#ooooooo#........#', // 9
       '#.,~~,.#......###FDF############', // 10
       '#.,~~,.#......#.......b........#', // 11
@@ -63,14 +67,15 @@ function buildLevel1Hangar(): LevelMap {
     ],
     terminals: [
       { x: 3, y: 4, log: lore.terminals[0] },
-      { x: 18, y: 27, log: lore.terminals[1] }
+      { x: 18, y: 27, log: lore.terminals[1] },
+      { x: 2, y: 8, log: MATEO_SECRET_LOCKER_LOG }
     ],
     zones: [
       { x0: 1, y0: 1, x1: 7, y1: 7, name: 'BAHÍA DE MANTENIMIENTO' },
       { x0: 8, y0: 1, x1: 14, y1: 19, name: 'HANGAR DE CARGA CENTRAL' },
       { x0: 15, y0: 1, x1: 22, y1: 9, name: 'PLATAFORMA EXTERIOR NORTE' },
       { x0: 23, y0: 1, x1: 30, y1: 10, name: 'TORRE DE RADAR ESTE' },
-      { x0: 1, y0: 8, x1: 7, y1: 13, name: 'SECRETO // CONDUCTO TÓXICO' },
+      { x0: 1, y0: 8, x1: 7, y1: 13, name: 'SECRETO // CASILLERO DE MATEO' },
       { x0: 1, y0: 16, x1: 14, y1: 23, name: 'PISTA DE ATERRIZAJE MARCIANA' },
       { x0: 23, y0: 11, x1: 30, y1: 20, name: 'ALA DE SEGURIDAD (AZUL)' },
       { x0: 23, y0: 21, x1: 30, y1: 30, name: 'ESCLUSA DE TRÁNSITO (AMARILLA)' }
@@ -156,7 +161,9 @@ function buildLevel1Hangar(): LevelMap {
       // Security Wing & Final Airlock slaughter
       { x: 24.4, y: 15.5, kind: 'marine_slumped' },
       { x: 27.5, y: 22.4, kind: 'marine_flicker' },
-      { x: 29.2, y: 28.6, kind: 'marine_gear' }
+      { x: 29.2, y: 28.6, kind: 'marine_gear' },
+      // Mateo's secret locker gear stash inside the sunken basement conduit
+      { x: 1.5, y: 11.5, kind: 'marine_gear' }
     ],
     wallOverrides: [
       { x: 7, y: 2, texture: TextureId.WALL_BLOOD_WARNING },
@@ -781,10 +788,10 @@ function buildLevel3BasaltCatacombs(): LevelMap {
       '#hhBhhhhhhBhhD.........Dhh^^^hh#', // 15
       '#hhhhhhhhhhhhBhh.....hhBhhhhhhh#', // 16
       '#hhhhhhhhhhhhBBBB...BBBBhhhhhhh#', // 17
-      '#VVVVVVVhhhhhhhhh...hhhhhhhhVVV#', // 18
-      '#V.....Vhhhhhhhhh...hhhhhhhhV.V#', // 19
-      '#V.....shhhhhhhhh...hhhhhhhhV.V#', // 20 (Secret 2 's' at 7,20 -> West Crypt cols 2..6!)
-      '#VVVVVVVhhhhBBBBBr3rBBBBBhhhVVV#', // 21 ('3' = Red Keycard Door at 18,21)
+      '#OWOWOWVhhhhhhhhh...hhhhhhhhVVV#', // 18 (Easter Egg 2: Hidden Runic Obsidian Altar cols 1..6)
+      '#ThhhhhVhhhhhhhhh...hhhhhhhhV.V#', // 19 (Runic Codex Terminal 'T' at 1,19 + retro helmet dais at 2,19)
+      '#Whhhhhshhhhhhhhh...hhhhhhhhV.V#', // 20 (Secret 2 's' at 7,20 -> Runic Altar Chamber cols 2..6!)
+      '#OWOWOWVhhhhBBBBBr3rBBBBBhhhVVV#', // 21 ('3' = Red Keycard Door at 18,21)
       '#VccccccccccBhhhhhhhhhhhBcccccV#', // 22
       '#Vccc^^^^cccBhhhBhhhBhhhBcccccV#', // 23
       '#Vccc^^^^cccFhhhhhhhhhhhFcc^ccV#', // 24
@@ -798,7 +805,8 @@ function buildLevel3BasaltCatacombs(): LevelMap {
     ],
     terminals: [
       { x: 3, y: 1, log: lore.terminals[0] },
-      { x: 18, y: 13, log: lore.terminals[1] }
+      { x: 18, y: 13, log: lore.terminals[1] },
+      { x: 1, y: 19, log: ANCIENT_CATACOMB_ALTAR_LOG }
     ],
     zones: [
       { x0: 1, y0: 1, x1: 6, y1: 5, name: 'PUESTO MINERO COLAPSADO' },
@@ -806,7 +814,7 @@ function buildLevel3BasaltCatacombs(): LevelMap {
       { x0: 24, y0: 2, x1: 30, y1: 3, name: 'SECRETO // RELICARIO BFG-X' },
       { x0: 24, y0: 5, x1: 30, y1: 10, name: 'BASTIÓN DE BASALTO ESTE' },
       { x0: 1, y0: 11, x1: 30, y1: 20, name: 'CATACUMBAS DE SANGRE (AMARILLA)' },
-      { x0: 2, y0: 19, x1: 6, y1: 20, name: 'SECRETO // CRIPTA DE OBSIDIANA' },
+      { x0: 1, y0: 18, x1: 6, y1: 21, name: 'SECRETO // ALTAR DEL CAMINANTE' },
       { x0: 1, y0: 22, x1: 12, y1: 29, name: 'CALDERA VOLCÁNICA OESTE' },
       { x0: 13, y0: 22, x1: 24, y1: 29, name: 'UMBRAL DEL TRONO (ROJA)' }
     ],
@@ -888,7 +896,9 @@ function buildLevel3BasaltCatacombs(): LevelMap {
       { x: 15.6, y: 13.6, kind: 'marine_slumped' },
       { x: 21.4, y: 13.6, kind: 'gib_pile' },
       { x: 14.5, y: 27.5, kind: 'marine_flicker' },
-      { x: 22.5, y: 27.5, kind: 'marine_gear' }
+      { x: 22.5, y: 27.5, kind: 'marine_gear' },
+      // Ancient Walker's retro combat helmet & gear resting on the raised obsidian altar dais
+      { x: 2.45, y: 19.5, kind: 'marine_gear' }
     ],
     wallOverrides: [
       { x: 6, y: 1, texture: TextureId.WALL_BLOOD_WARNING },
@@ -1016,15 +1026,29 @@ function buildLevel3BasaltCatacombs(): LevelMap {
         lowerWall: TextureId.HELL_BRICK,
         upperWall: TextureId.HELL_BRICK
       },
-      // Secret 2: sunken obsidian crypt vault
+      // Secret 2: sunken obsidian & runic altar chamber (Easter Egg 2)
       {
-        x0: 2,
+        x0: 1,
         y0: 19,
         x1: 5,
         y1: 20,
         floorHeight: -0.7,
-        ceilHeight: 1.0,
-        light: 5,
+        ceilHeight: 1.05,
+        light: 9,
+        ceilTexture: TextureId.OBSIDIAN,
+        lowerWall: TextureId.OBSIDIAN,
+        upperWall: TextureId.OBSIDIAN
+      },
+      // Raised obsidian ritual pedestal holding the retro helmet before the rune codex
+      {
+        x0: 1,
+        y0: 19,
+        x1: 2,
+        y1: 19,
+        floorHeight: -0.46,
+        ceilHeight: 1.05,
+        light: 16,
+        ceilTexture: TextureId.OBSIDIAN,
         lowerWall: TextureId.OBSIDIAN
       },
       // South Red Threshold high ceiling & Exit Altar dais
@@ -1153,7 +1177,7 @@ function buildLevel3BasaltCatacombs(): LevelMap {
         floorTexture: TextureId.FLOOR_STONE,
         lowerWall: TextureId.HELL_BRICK
       },
-      // Secret 2 stone step descending into the Obsidian Crypt
+      // Secret 2 stone step descending into the Runic Obsidian Altar
       {
         x0: 6,
         y0: 19,
@@ -1162,8 +1186,8 @@ function buildLevel3BasaltCatacombs(): LevelMap {
         dir: 'west',
         startHeight: -0.2,
         endHeight: -0.7,
-        ceilHeight: 1.0,
-        light: 6,
+        ceilHeight: 1.05,
+        light: 7,
         floorTexture: TextureId.FLOOR_STONE,
         lowerWall: TextureId.OBSIDIAN
       }

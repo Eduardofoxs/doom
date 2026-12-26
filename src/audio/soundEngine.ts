@@ -1761,6 +1761,134 @@ export class ProceduralSoundEngine {
     }
   }
 
+  /**
+   * Tactical VHF Radio PTT Open SFX:
+   * Crisp mechanical push-to-talk relay click + military squelch chirp + bandpass static burst.
+   */
+  playRadioOpen(distortion = 0.2): void {
+    if (!this.canPlayThrottled('radio_open', 140)) return;
+    const g = this.getReadySfxGraph();
+    if (!g) return;
+    const { ctx, out } = g;
+    const t = ctx.currentTime;
+    const dist = Math.max(0, Math.min(1, distortion));
+
+    // 1. Sharp mechanical PTT switch transient click
+    this.quickTone(ctx, out, 'square', 2100, 620, t, 0.018, 0.16);
+    if (this.whiteNoiseBuf) {
+      this.burstNoise(ctx, out, this.whiteNoiseBuf, t, 0.022, 3100, 'highpass', 0.2, 1.4, false);
+    }
+
+    // 2. Two-tone tactical squelch chirp (warps under dimensional breach interference)
+    const detune = dist > 0.4 ? -110 * dist : 0;
+    this.quickTone(ctx, out, 'triangle', 1180 + detune, 1210 + detune, t + 0.018, 0.042, 0.12);
+    this.quickTone(
+      ctx,
+      out,
+      dist > 0.5 ? 'sawtooth' : 'triangle',
+      1660 + detune * 1.4,
+      1580 + detune,
+      t + 0.062,
+      0.052,
+      0.11
+    );
+
+    // 3. Bandpass VHF radio carrier static burst
+    if (this.whiteNoiseBuf) {
+      const staticDur = 0.13 + dist * 0.14;
+      const staticGain = 0.13 + dist * 0.14;
+      this.burstNoise(
+        ctx,
+        out,
+        this.whiteNoiseBuf,
+        t + 0.014,
+        staticDur,
+        1520 - dist * 320,
+        'bandpass',
+        staticGain,
+        2.2,
+        true
+      );
+    }
+  }
+
+  /**
+   * Subtle mid-transmission VHF carrier crackle when advancing to a high-tension segment.
+   */
+  playRadioStaticBurst(distortion = 0.25): void {
+    if (!this.canPlayThrottled('radio_static', 180)) return;
+    const g = this.getReadySfxGraph();
+    if (!g) return;
+    const { ctx, out } = g;
+    const t = ctx.currentTime;
+    const dist = Math.max(0, Math.min(1, distortion));
+
+    if (this.whiteNoiseBuf) {
+      this.burstNoise(
+        ctx,
+        out,
+        this.whiteNoiseBuf,
+        t,
+        0.075 + dist * 0.09,
+        1420 - dist * 260,
+        'bandpass',
+        0.08 + dist * 0.11,
+        2.5,
+        true
+      );
+    }
+    this.quickTone(ctx, out, 'sine', 1360 - dist * 280, 980, t + 0.01, 0.032, 0.055);
+  }
+
+  /**
+   * Tactical VHF Radio PTT Close SFX:
+   * Squelch tail static hiss + mechanical relay cut-off click.
+   */
+  playRadioClose(distortion = 0.2): void {
+    if (!this.canPlayThrottled('radio_close', 140)) return;
+    const g = this.getReadySfxGraph();
+    if (!g) return;
+    const { ctx, out } = g;
+    const t = ctx.currentTime;
+    const dist = Math.max(0, Math.min(1, distortion));
+
+    // 1. VHF squelch tail noise burst
+    if (this.whiteNoiseBuf) {
+      const tailDur = 0.11 + dist * 0.11;
+      this.burstNoise(
+        ctx,
+        out,
+        this.whiteNoiseBuf,
+        t,
+        tailDur,
+        1340 - dist * 240,
+        'bandpass',
+        0.14 + dist * 0.12,
+        2.4,
+        true
+      );
+    }
+
+    // 2. Cut-off drop beep + mechanical PTT release click
+    const clickAt = t + 0.085 + dist * 0.05;
+    this.quickTone(ctx, out, 'triangle', 1040, 640, t + 0.01, 0.048, 0.09);
+    this.quickTone(ctx, out, 'square', 1450, 420, clickAt, 0.016, 0.15);
+    if (this.whiteNoiseBuf) {
+      this.burstNoise(
+        ctx,
+        out,
+        this.whiteNoiseBuf,
+        clickAt,
+        0.02,
+        2800,
+        'highpass',
+        0.16,
+        1.5,
+        false
+      );
+    }
+  }
+
   private synthKick(ctx: AudioContext, bus: GainNode, t: number, peak: number): void {
     const osc = ctx.createOscillator();
     osc.type = 'sine';

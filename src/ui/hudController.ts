@@ -10,6 +10,7 @@ import {
   formatTimeMMSS,
   SectorStatsSummary
 } from '../levels/campaignManager';
+import { RadioTransmission } from '../story/radioStory';
 import {
   DamageDirection,
   DevFlags,
@@ -21,6 +22,8 @@ import {
   TerminalLog,
   WeaponId
 } from '../types';
+import { renderEasterEggAttachment } from './easterEggRenderer';
+import { MateoRadioPanel } from './mateoRadioPanel';
 import { PortraitRenderer } from './portraitRenderer';
 
 const KEY_LABEL_ES: Record<KeyColor, string> = {
@@ -62,8 +65,12 @@ export class HudController {
 
   private readonly terminalCardEl: HTMLDivElement;
   private readonly terminalTitleEl: HTMLDivElement;
+  private readonly terminalArtWrapEl: HTMLDivElement;
+  private readonly terminalArtCanvas: HTMLCanvasElement;
   private readonly terminalBodyEl: HTMLDivElement;
   private terminalTimeout = 0;
+
+  private readonly radioPanel: MateoRadioPanel;
 
   private readonly bossBarWrapEl: HTMLDivElement;
   private readonly bossPhaseEl: HTMLDivElement;
@@ -231,11 +238,18 @@ export class HudController {
     this.terminalCardEl.className = 'pb-term-card pb-hidden-el';
     this.terminalCardEl.innerHTML = `
       <div id="pb-term-title" class="pb-term-title"></div>
+      <div id="pb-term-art" class="pb-term-art-wrap pb-hidden-el"></div>
       <div id="pb-term-body" class="pb-term-body"></div>
       <div class="pb-term-foot">TRANSMISIÓN UAC // SE CIERRA AUTOMÁTICAMENTE</div>
     `;
     this.terminalTitleEl = this.terminalCardEl.querySelector('#pb-term-title') as HTMLDivElement;
+    this.terminalArtWrapEl = this.terminalCardEl.querySelector('#pb-term-art') as HTMLDivElement;
+    this.terminalArtCanvas = document.createElement('canvas');
+    this.terminalArtCanvas.className = 'pb-term-art-cv';
+    this.terminalArtWrapEl.appendChild(this.terminalArtCanvas);
     this.terminalBodyEl = this.terminalCardEl.querySelector('#pb-term-body') as HTMLDivElement;
+
+    this.radioPanel = new MateoRadioPanel(this.sound);
 
     this.toastEl = document.createElement('div');
     this.toastEl.className = 'pb-toast';
@@ -351,6 +365,7 @@ export class HudController {
       this.fxOverlayEl,
       topBar,
       this.bossBarWrapEl,
+      this.radioPanel.rootEl,
       this.crosshairEl,
       this.hitmarkerEl,
       this.headshotTagEl,
@@ -383,6 +398,7 @@ export class HudController {
     this.hudRootEl.classList.toggle('pb-hidden-el', !visible);
     if (!visible) {
       this.hideTerminalLog();
+      this.clearRadio();
       this.hideModals();
       this.deathOverlayEl.classList.add('pb-hidden-death');
       this.lastDeathVisible = false;
@@ -398,14 +414,34 @@ export class HudController {
     this.syncModeBanner(this.input.getMode(), this.input.isPointerLocked());
   }
 
+  enqueueRadioTransmission(tx: RadioTransmission): void {
+    if (!this.hudVisible) return;
+    this.radioPanel.enqueue(tx);
+  }
+
+  clearRadio(): void {
+    this.radioPanel.clear();
+  }
+
   showTerminalLog(log: TerminalLog): void {
     this.terminalTitleEl.textContent = `▣ ${log.title}`;
     this.terminalBodyEl.textContent = log.body;
+
+    if (log.attachment) {
+      renderEasterEggAttachment(this.terminalArtCanvas, log.attachment);
+      this.terminalArtWrapEl.classList.remove('pb-hidden-el');
+      this.terminalCardEl.classList.add('pb-term-easter');
+    } else {
+      this.terminalArtWrapEl.classList.add('pb-hidden-el');
+      this.terminalCardEl.classList.remove('pb-term-easter');
+    }
+
     this.terminalCardEl.classList.remove('pb-hidden-el');
     window.clearTimeout(this.terminalTimeout);
+    const holdMs = log.attachment ? 12500 : 7800;
     this.terminalTimeout = window.setTimeout(() => {
       this.terminalCardEl.classList.add('pb-hidden-el');
-    }, 7800);
+    }, holdMs);
   }
 
   hideTerminalLog(): void {
@@ -420,6 +456,7 @@ export class HudController {
   ): void {
     this.modalOpen = true;
     this.hideTerminalLog();
+    this.clearRadio();
     this.automap.setOpen(false);
     if (document.pointerLockElement) {
       document.exitPointerLock?.();
@@ -458,6 +495,7 @@ export class HudController {
   ): void {
     this.modalOpen = true;
     this.hideTerminalLog();
+    this.clearRadio();
     this.automap.setOpen(false);
     if (document.pointerLockElement) {
       document.exitPointerLock?.();
@@ -467,10 +505,20 @@ export class HudController {
       ? '<div class="pb-record-pill">★ ¡NUEVO RÉCORD LOCAL REGISTRADO! ★</div>'
       : '';
 
+    const cliffhangerBlock =
+      summary.cliffhangerTitle && summary.cliffhangerText
+        ? `
+          <div class="pb-cliffhanger-box">
+            <div class="pb-cliffhanger-hdr">${summary.cliffhangerTitle}</div>
+            <div class="pb-cliffhanger-txt">${summary.cliffhangerText}</div>
+          </div>
+        `
+        : '';
+
     this.victoryEl.innerHTML = `
       <div class="pb-inter-card pb-victory-card pb-modal-card">
-        <div class="pb-inter-tag" style="color:#78ffaa">OPERACIÓN COMPLETADA // BRECHA DE FOBOS CERRADA</div>
-        <div class="pb-inter-title" style="color:#ffd166">¡VICTORIA EN PHOBOS BREACH!</div>
+        <div class="pb-inter-tag" style="color:#78ffaa">MUNDO 1 COMPLETADO // ESTACIÓN FOBOS SELLADA</div>
+        <div class="pb-inter-title" style="color:#ffd166">¡VICTORIA EN ESTACIÓN FOBOS!</div>
         <div class="pb-score-banner">PUNTUACIÓN FINAL: <strong>${finalScore.toLocaleString('es-ES')} PTS</strong></div>
         ${recordBadge}
         <div class="pb-inter-grid">
@@ -480,9 +528,10 @@ export class HudController {
           <div class="pb-inter-stat"><span>TIEMPO TOTAL</span><strong>${formatTimeMMSS(summary.totalTimeSec)}</strong></div>
         </div>
         <div class="pb-inter-lore">${summary.epilogueText}</div>
+        ${cliffhangerBlock}
         <div class="pb-victory-btns">
-          <button type="button" id="pb-new-camp-btn" class="pb-next-btn pb-ui-btn">↻ NUEVA CAMPAÑA</button>
-          <button type="button" id="pb-vic-menu-btn" class="pb-sec-modal-btn pb-ui-btn">⌂ MENÚ PRINCIPAL</button>
+          <button type="button" id="pb-new-camp-btn" class="pb-next-btn pb-ui-btn">↻ REJUGAR MUNDO 1</button>
+          <button type="button" id="pb-vic-menu-btn" class="pb-sec-modal-btn pb-ui-btn">🌌 VER SAGA (6 MUNDOS) / MENÚ</button>
         </div>
       </div>
     `;
@@ -568,6 +617,14 @@ export class HudController {
       weaponGrinTimer: fx.weaponGrinTimer,
       isFiring: ws.muzzleTimer > 0 || ws.sawCutting || ws.bfgCharging
     });
+
+    // 1.5 Update Cabo Mateo Reyes Tactical Radio Panel (pauses cleanly when game is paused)
+    if (p.isDead) {
+      this.radioPanel.clear();
+    } else if (!this.pausedOpen && !this.modalOpen) {
+      this.radioPanel.setBossBarOffset(bossInfo.visible);
+      this.radioPanel.update(dt);
+    }
 
     // 2. Dramatic Death Screen Toggle
     const showDeath = p.isDead && p.deathTimer > 0.22 && !this.modalOpen && !this.pausedOpen;
@@ -1250,6 +1307,55 @@ export class HudController {
         margin-top: 6px;
         font-size: 8.5px;
         color: rgba(130, 220, 165, 0.7);
+      }
+      .pb-term-card.pb-term-easter {
+        width: min(352px, 86vw);
+        border-color: rgba(240, 178, 84, 0.82);
+        border-left-color: #f0b254;
+        background: rgba(14, 15, 22, 0.94);
+      }
+      .pb-term-card.pb-term-easter .pb-term-title {
+        color: #ffd884;
+      }
+      .pb-term-art-wrap {
+        margin: 6px 0 7px;
+        padding: 3px;
+        background: #070a0d;
+        border: 1px solid rgba(240, 178, 84, 0.42);
+        border-radius: 3px;
+        display: flex;
+        justify-content: center;
+      }
+      .pb-term-art-cv {
+        width: 100%;
+        max-width: 256px;
+        height: auto;
+        aspect-ratio: 128 / 72;
+        image-rendering: pixelated;
+        image-rendering: crisp-edges;
+        display: block;
+      }
+      .pb-cliffhanger-box {
+        width: 100%;
+        padding: 9px 11px;
+        background: linear-gradient(135deg, rgba(48, 12, 16, 0.92), rgba(24, 8, 18, 0.94));
+        border: 1.5px solid rgba(255, 94, 72, 0.78);
+        border-left: 4px solid #ff5238;
+        border-radius: 4px;
+        text-align: left;
+        box-shadow: 0 0 16px rgba(255, 64, 48, 0.22);
+      }
+      .pb-cliffhanger-hdr {
+        font-size: 9.5px;
+        font-weight: 800;
+        letter-spacing: 0.9px;
+        color: #ff9c7d;
+        margin-bottom: 4px;
+      }
+      .pb-cliffhanger-txt {
+        font-size: 10.8px;
+        line-height: 1.44;
+        color: #ffe7df;
       }
 
       .pb-toast {

@@ -8,6 +8,7 @@ import {
   CampaignVictorySummary,
   SectorStatsSummary
 } from '../levels/campaignManager';
+import { MateoRadioDirector, RadioTransmission } from '../story/radioStory';
 import {
   DifficultyLevel,
   InteractionFocus,
@@ -36,6 +37,8 @@ export interface GameLoopCallbacks {
   onFrameHudSync?: (focus: InteractionFocus | null) => void;
   onHudMessage?: (message: string) => void;
   onTerminalLog?: (log: TerminalLog) => void;
+  onRadioTransmission?: (tx: RadioTransmission) => void;
+  onClearRadio?: () => void;
   onIntermission?: (
     stats: SectorStatsSummary,
     nextBriefing: string,
@@ -63,6 +66,7 @@ export class GameLoop {
   private readonly input: InputManager;
   private readonly sound: ProceduralSoundEngine;
   private readonly callbacks: GameLoopCallbacks;
+  private readonly radioDirector = new MateoRadioDirector();
 
   private running = false;
   private paused = false;
@@ -193,6 +197,8 @@ export class GameLoop {
     this.sound.clearTransientSfxTimers();
 
     const firstMap = this.campaign.resetWholeCampaign();
+    this.radioDirector.resetForLevel(this.campaign.getCurrentIndex());
+    this.callbacks.onClearRadio?.();
     this.world.loadMap(firstMap);
     const spawnZ = this.world.getFloorHeight(firstMap.spawnX, firstMap.spawnY);
     this.player.reset(firstMap.spawnX, firstMap.spawnY, firstMap.spawnAngle, spawnZ);
@@ -222,6 +228,8 @@ export class GameLoop {
     this.sound.clearTransientSfxTimers();
 
     const targetMap = this.campaign.restoreSavedCampaign(saved, this.player.state);
+    this.radioDirector.resetForLevel(this.campaign.getCurrentIndex());
+    this.callbacks.onClearRadio?.();
     this.world.loadMap(targetMap);
     this.enemies.reset(targetMap.enemies, targetMap);
     this.combat.reset(targetMap, this.player.state.activeWeaponSlot);
@@ -245,6 +253,8 @@ export class GameLoop {
     this.sound.clearTransientSfxTimers();
 
     const targetMap = this.campaign.prepareLevelSelectStart(levelIndex, this.player.state);
+    this.radioDirector.resetForLevel(this.campaign.getCurrentIndex());
+    this.callbacks.onClearRadio?.();
     this.world.loadMap(targetMap);
     this.enemies.reset(targetMap.enemies, targetMap);
     this.combat.reset(targetMap, this.player.state.activeWeaponSlot);
@@ -377,6 +387,8 @@ export class GameLoop {
     this.pendingNextSectorAction = null;
     this.automap.setOpen(false);
     this.sound.clearTransientSfxTimers();
+    this.radioDirector.resetForLevel(this.campaign.getCurrentIndex());
+    this.callbacks.onClearRadio?.();
 
     this.world.reset();
     const spawnZ = this.world.getFloorHeight(map.spawnX, map.spawnY);
@@ -412,6 +424,8 @@ export class GameLoop {
 
     const p = this.player.state;
     const targetMap = this.campaign.jumpToSector(levelIndex, p);
+    this.radioDirector.resetForLevel(this.campaign.getCurrentIndex());
+    this.callbacks.onClearRadio?.();
 
     if (options?.grantFullLoadout) {
       p.unlockedWeapons[WeaponId.CHAINSAW] = true;
@@ -546,6 +560,28 @@ export class GameLoop {
       (intensity) => this.sound.playLandingThud(intensity)
     );
 
+    // 3.5 Evaluate Cabo Mateo Reyes tactical radio triggers based on live spatial/vertical progress
+    if (!this.player.state.isDead) {
+      const lvlIdx = this.campaign.getCurrentIndex();
+      let bossDoorOpened = false;
+      if (lvlIdx === 3) {
+        const bossDoor = this.world.getDoorAtIndex((5 << this.world.map.widthShift) + 16);
+        bossDoorOpened = Boolean(bossDoor && bossDoor.status !== 'closed');
+      }
+      const tx = this.radioDirector.update(dt, {
+        levelIndex: lvlIdx,
+        sectorElapsedSec: this.campaign.getSectorElapsedSec(),
+        playerX: this.player.state.x,
+        playerY: this.player.state.y,
+        playerZ: this.player.state.z,
+        isDead: this.player.state.isDead,
+        bossDoorOpened
+      });
+      if (tx) {
+        this.callbacks.onRadioTransmission?.(tx);
+      }
+    }
+
     // 4. Execute interaction if requested ([E], context [Space], or Mobile [USAR])
     if (!this.player.state.isDead && inputSnap.interactJustPressed) {
       const res = this.world.interact(
@@ -561,6 +597,9 @@ export class GameLoop {
       }
       if (res.type === 'terminal' && res.log) {
         this.callbacks.onTerminalLog?.(res.log);
+        if (res.log.radioTriggerId) {
+          this.radioDirector.scheduleReaction(res.log.radioTriggerId, 1.25);
+        }
       } else if (res.type === 'exit') {
         this.handleSectorExitTriggered();
       }
@@ -670,6 +709,8 @@ export class GameLoop {
 
     const proceedToNext = (): void => {
       const nextMap = this.campaign.advanceToNextSector(this.player.state);
+      this.radioDirector.resetForLevel(this.campaign.getCurrentIndex());
+      this.callbacks.onClearRadio?.();
       this.world.loadMap(nextMap);
       this.enemies.reset(nextMap.enemies, nextMap);
       this.combat.reset(nextMap, this.player.state.activeWeaponSlot);

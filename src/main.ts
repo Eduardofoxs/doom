@@ -195,6 +195,8 @@ function bootstrapPhobosBreach(): void {
       onFrameHudSync: (focus) => hud?.syncFrameHud(focus),
       onHudMessage: (msg) => hud?.showToast(msg),
       onTerminalLog: (log) => hud?.showTerminalLog(log),
+      onRadioTransmission: (tx) => hud?.enqueueRadioTransmission(tx),
+      onClearRadio: () => hud?.clearRadio(),
       onIntermission: (stats, nextBriefing, onContinue) =>
         hud?.showIntermission(stats, nextBriefing, onContinue),
       onCampaignVictory: (summary, finalScore, isNewRecord, onNewCampaign) =>

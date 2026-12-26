@@ -11,10 +11,37 @@ export interface LevelNarrative {
 }
 
 export const CAMPAIGN_INTRO_TEXT =
-  'ESTACIÓN MINERA UAC-FOBOS // DÍA 0 DE LA BRECHA. La perforadora profunda Omega fracturó una anomalía bajo el cráter Stickney. Eres el último ingeniero táctico con vida: atraviesa los 4 sectores, descarga los códigos de cierre y destruye al soberano del portal.';
+  'ESTACIÓN MINERA UAC-FOBOS // DÍA 0 DE LA BRECHA. La perforadora profunda Omega fracturó una anomalía bajo el cráter Stickney. Eres el último ingeniero táctico operativo junto al Cabo Mateo Reyes en frecuencia de emergencia: atraviesa los 4 sectores, descarga los códigos de cierre y destruye al soberano del portal.';
 
 export const CAMPAIGN_VICTORY_EPILOGUE =
-  'Con la caída de OVERLORD MALAKOR, el núcleo gravitatorio del Trono de Obsidiana colapsa sobre sí mismo. Las ondas dimensionales cesan a lo largo del cráter Stickney y los escudos orbitales de Fobos vuelven a sellarse. Has cerrado la Brecha de Fobos y salvado la órbita marciana.';
+  'Con la caída de OVERLORD MALAKOR, el núcleo gravitatorio del Trono de Obsidiana implosiona. Los escudos orbitales de Fobos vuelven a sellarse, pero el haz residual del portal no se extingue: se dispara en picado contra la corteza roja de Marte, abriendo una cicatriz incandescente sobre Valles Marineris.';
+
+export const CAMPAIGN_VICTORY_CLIFFHANGER_TITLE =
+  '⚠ BALIZA DE EMERGENCIA DETECTADA // RUMBO: MUNDO 2 — FOSAS DE MARTE';
+
+export const CAMPAIGN_VICTORY_CLIFFHANGER_TEXT =
+  'Entre las cenizas del sello exterior no hay rastro del Cabo Mateo Reyes... hasta que tu radio quemada capta un pulso cifrado cayendo hacia la atmósfera marciana: «ID: REYES, M. — CÁPSULA DE EVACUACIÓN ARRASTRADA AL CRÁTER DE HIERRO... NO VENGAS POR MÍ... HAY ALGO DESPERTANDO EN LAS FOSAS DE MARTE—». La cacería apenas comienza.';
+
+/**
+ * Easter Egg 1 (Nivel 1 — Sótano / Conducto Secreto):
+ * Casillero personal oculto del Cabo Mateo Reyes con nota manuscrita y foto pixelada del Escuadrón Bravo.
+ */
+export const MATEO_SECRET_LOCKER_LOG: TerminalLog = {
+  title: 'CASILLERO OCULTO // CABO MATEO REYES (#B-04)',
+  body: 'Pegada con cinta aislante junto a una foto arrugada del Escuadrón Bravo hay una nota escrita a mano: «Si el turno en el cráter Stickney sale mal hoy, guardé la Chaingun calibrada y munición extra aquí abajo para ti. Prometimos volver juntos a casa y abrir ese taller en Tharsis. No te mueras antes que yo, hermano. — Mateo».',
+  attachment: 'squad_photo',
+  radioTriggerId: 'l1_mateo_locker'
+};
+
+/**
+ * Easter Egg 2 (Nivel 3 — Cámara Rúnica Oculta en las Catacumbas de Basalto):
+ * Altar de obsidiana con un casco táctico retro rodeado de runas y códice sobre otros mundos y arsenales.
+ */
+export const ANCIENT_CATACOMB_ALTAR_LOG: TerminalLog = {
+  title: 'CÓDICE DEL ALTAR // RELIQUIA DEL CAMINANTE',
+  body: 'Sobre el pedestal reposa un antiguo casco verde de combate cercado por runas ardientes. La traducción parcial vibra en tu visor: «Fobos es solo la primera cerradura. Seis umbrales sangran en la red: las Fosas de Marte, un Velo Orbital a la deriva, las junglas eclipsadas de Xel-Kar, la Ciudadela de Hueso y el Corazón del Abismo. Donde el plomo humano fracase, empuñarás rieles experimentales, bio-plasma xeno y reliquias que desgarran dimensiones».',
+  attachment: 'runic_helmet'
+};
 
 export const LEVEL_NARRATIVES: readonly LevelNarrative[] = [
   {
@@ -24,7 +51,7 @@ export const LEVEL_NARRATIVES: readonly LevelNarrative[] = [
     subtitle: 'Complejo Industrial de Superficie // Fobos Norte',
     introBanner: 'OBJETIVO: OBTÉN ACCESO AZUL Y AMARILLO PARA ALCANZAR LA ESCLUSA DE TRÁNSITO',
     intermissionNextText:
-      'Has cruzado la esclusa del hangar exterior. Debajo de la plataforma de aterrizaje aguardan los Reactores de Plasma: los sistemas de refrigeración han reventado inundando los laboratorios con lodo radiactivo. Necesitarás armamento pesado.',
+      'Has cruzado la esclusa del hangar exterior. Debajo de la plataforma de aterrizaje aguardan los Reactores de Plasma: los sistemas de refrigeración han reventado inundando los laboratorios con lodo radiactivo. Mateo avanza en paralelo por los conductos técnicos.',
     terminals: [
       {
         title: 'REGISTRO 01-A // COMANDANTE REX',
@@ -43,7 +70,7 @@ export const LEVEL_NARRATIVES: readonly LevelNarrative[] = [
     subtitle: 'Laboratorios Criogénicos y Núcleo Energético',
     introBanner: 'OBJETIVO: RECUPERA EL RIFLE DE PLASMA Y DESBLOQUEA EL ASCENSOR ABISAL',
     intermissionNextText:
-      'Los reactores ya no alimentan la base: su energía está siendo drenada hacia una caverna bajo la corteza de Fobos. El ascensor de carga desciende directo a las Catacumbas de Basalto, donde la roca marciana se funde con arquitectura infernal.',
+      'Los reactores ya no alimentan la base: su energía está siendo drenada hacia una caverna bajo la corteza de Fobos. El ascensor de carga desciende directo a las Catacumbas de Basalto, donde la señal de Mateo empieza a fracturarse por la radiación del portal.',
     terminals: [
       {
         title: 'REGISTRO 02-A // DRA. ELENA KORR',
@@ -62,7 +89,7 @@ export const LEVEL_NARRATIVES: readonly LevelNarrative[] = [
     subtitle: 'Falla Volcánica Profunda // Umbral de la Brecha',
     introBanner: 'OBJETIVO: SOBREVIVE A LAS CATACUMBAS Y ABRE LA PUERTA CARMESÍ DEL TRONO',
     intermissionNextText:
-      'Más allá de la compuerta carmesí se abre una catedral de obsidiana suspendida sobre el vacío dimensional. Las lecturas sísmicas convergen en una única entidad colosal: OVERLORD MALAKOR. Prepárate para la batalla final.',
+      'Más allá de la compuerta carmesí se abre una catedral de obsidiana suspendida sobre el vacío dimensional. Mateo jura haber alcanzado el otro lado del sello de evacuación... pero las lecturas sísmicas convergen en una entidad colosal: OVERLORD MALAKOR.',
     terminals: [
       {
         title: 'REGISTRO 03-A // EXPEDICIÓN OMEGA',
