@@ -8,6 +8,7 @@ import {
   CampaignVictorySummary,
   SectorStatsSummary
 } from '../levels/campaignManager';
+import { BossCinematicDirector } from '../story/bossCinematic';
 import { MateoRadioDirector, RadioTransmission } from '../story/radioStory';
 import {
   DifficultyLevel,
@@ -39,6 +40,7 @@ export interface GameLoopCallbacks {
   onTerminalLog?: (log: TerminalLog) => void;
   onRadioTransmission?: (tx: RadioTransmission) => void;
   onClearRadio?: () => void;
+  onCinematicModeChange?: (active: boolean) => void;
   onIntermission?: (
     stats: SectorStatsSummary,
     nextBriefing: string,
@@ -67,12 +69,15 @@ export class GameLoop {
   private readonly sound: ProceduralSoundEngine;
   private readonly callbacks: GameLoopCallbacks;
   private readonly radioDirector = new MateoRadioDirector();
+  private readonly bossCinematic: BossCinematicDirector;
 
   private running = false;
   private paused = false;
   private pausedForTransition = false;
   private pendingNextSectorAction: (() => void) | null = null;
   private difficulty: DifficultyLevel;
+  private bossCinematicTriggeredThisRun = false;
+  private hasSeenBossCinematicEver = false;
 
   private rafId = 0;
   private lastTimestamp = 0;
@@ -117,6 +122,26 @@ export class GameLoop {
     this.difficulty = SaveSystem.getPreferredDifficulty();
     this.applyDifficultyProfile(this.difficulty);
 
+    this.bossCinematic = new BossCinematicDirector(
+      canvas.parentElement ?? document.body,
+      this.sound,
+      {
+        onInjectVisorBlood: (drops) => this.combat.injectVisorBloodDrops(drops),
+        onStageArenaAftermath: () => this.combat.stageBossCinematicAftermath(this.world),
+        onRequestPointerLock: () => {
+          if (this.input.getMode() === 'pc' && !this.player.state.isDead) {
+            this.input.requestPointerLock();
+          }
+        },
+        onComplete: () => {
+          this.combat.weaponState.switchOffset = 0;
+          this.input.setCinematicSuspended(false);
+          this.callbacks.onCinematicModeChange?.(false);
+          this.callbacks.onFrameHudSync?.(null);
+        }
+      }
+    );
+
     this.applyViewportResolution();
     window.addEventListener('resize', () => this.applyViewportResolution());
     window.addEventListener('orientationchange', () => {
@@ -129,7 +154,11 @@ export class GameLoop {
 
       if (e.code === 'Tab' || e.code === 'KeyM') {
         e.preventDefault();
-        if (!this.pausedForTransition && !this.player.state.isDead) {
+        if (
+          !this.pausedForTransition &&
+          !this.player.state.isDead &&
+          !this.bossCinematic.isActive()
+        ) {
           this.automap.toggle();
         }
         return;
@@ -184,11 +213,64 @@ export class GameLoop {
 
   setPaused(paused: boolean): void {
     this.paused = paused;
+    this.bossCinematic.setPaused(paused);
     this.lastTimestamp = performance.now();
+  }
+
+  private abortBossCinematicIfActive(): void {
+    if (!this.bossCinematic.isActive()) return;
+    this.bossCinematic.abortCleanly();
+    this.input.setCinematicSuspended(false);
+    this.callbacks.onCinematicModeChange?.(false);
+  }
+
+  private startBossCinematic(allowInstantSkip: boolean): void {
+    this.bossCinematicTriggeredThisRun = true;
+    this.hasSeenBossCinematicEver = true;
+    this.world.forceOpenDoor(16, 5);
+    this.automap.setOpen(false);
+    this.callbacks.onClearRadio?.();
+    this.callbacks.onCinematicModeChange?.(true);
+    this.input.setCinematicSuspended(true);
+
+    const thresholdZ = this.world.getFloorHeight(16.0, 6.25);
+    this.bossCinematic.start({
+      allowInstantSkip,
+      playerState: this.player.state,
+      thresholdFloorZ: thresholdZ,
+      inputMode: this.input.getMode()
+    });
+  }
+
+  /** Launches Level 4 and immediately plays the scripted 13s Boss Horror Cinematic (Dev Mode test trigger) */
+  launchBossCinematicPreview(): void {
+    this.abortBossCinematicIfActive();
+    this.jumpToLevel(3, {
+      toBossArena: false,
+      grantFullLoadout: true
+    });
+
+    const p = this.player.state;
+    p.x = 16.0;
+    p.y = 4.65;
+    p.z = this.world.getFloorHeight(p.x, p.y);
+    p.vz = 0;
+    p.viewZOffset = 0;
+    p.eyeZ = p.z + 0.5;
+    p.angle = Math.PI * 0.5;
+    p.pitch = 0;
+    p.velX = 0;
+    p.velY = 0;
+
+    this.world.forceOpenDoor(16, 5);
+    this.ensureLoopRunning();
+    this.startBossCinematic(true);
   }
 
   /** Launches a brand-new 4-sector campaign from Sector 01 */
   launchNewCampaign(difficulty: DifficultyLevel): void {
+    this.abortBossCinematicIfActive();
+    this.bossCinematicTriggeredThisRun = false;
     this.setDifficulty(difficulty);
     this.paused = false;
     this.pausedForTransition = false;
@@ -220,6 +302,8 @@ export class GameLoop {
 
   /** Resumes a saved campaign from localStorage */
   launchContinuedCampaign(saved: SavedCampaignState): void {
+    this.abortBossCinematicIfActive();
+    this.bossCinematicTriggeredThisRun = false;
     this.setDifficulty(saved.difficulty);
     this.paused = false;
     this.pausedForTransition = false;
@@ -245,6 +329,8 @@ export class GameLoop {
 
   /** Launches any unlocked sector directly from Main Menu Level Select */
   launchSelectedLevel(levelIndex: number, difficulty: DifficultyLevel): void {
+    this.abortBossCinematicIfActive();
+    this.bossCinematicTriggeredThisRun = false;
     this.setDifficulty(difficulty);
     this.paused = false;
     this.pausedForTransition = false;
@@ -381,6 +467,8 @@ export class GameLoop {
 
   /** Restarts current sector instantaneously, restoring player's sector-entry arsenal checkpoint */
   restartMission(): void {
+    this.abortBossCinematicIfActive();
+    this.bossCinematicTriggeredThisRun = false;
     const map = this.world.map;
     this.paused = false;
     this.pausedForTransition = false;
@@ -415,6 +503,8 @@ export class GameLoop {
     levelIndex: number,
     options?: { toBossArena?: boolean; grantFullLoadout?: boolean }
   ): LevelMap {
+    this.abortBossCinematicIfActive();
+    this.bossCinematicTriggeredThisRun = Boolean(options?.toBossArena && levelIndex === 3);
     this.callbacks.onHideModals?.();
     this.paused = false;
     this.pausedForTransition = false;
@@ -499,6 +589,7 @@ export class GameLoop {
   }
 
   stop(): void {
+    this.abortBossCinematicIfActive();
     this.running = false;
     this.paused = false;
     this.pausedForTransition = false;
@@ -526,6 +617,59 @@ export class GameLoop {
     }
 
     const frameStart = performance.now();
+
+    // 0. Scripted Level 4 Visceral Horror Boss Intro Cinematic (~13s)
+    if (this.bossCinematic.isActive()) {
+      this.input.poll(dt);
+      this.world.revealFogOfWar(
+        this.player.state.x,
+        this.player.state.y,
+        this.player.state.angle
+      );
+      this.world.update(
+        dt,
+        this.player.state.x,
+        this.player.state.y,
+        this.enemies.enemies,
+        this.combat.getBarrels()
+      );
+      this.combat.particles.update(dt, this.world);
+      this.bossCinematic.update(dt, this.player.state, this.input.getMode());
+
+      if (this.bossCinematic.isActive()) {
+        const showEnemies = !this.bossCinematic.shouldHide3dBossAndEnemies();
+        this.combat.refreshCinematicRenderQueues(this.elapsedSeconds, showEnemies);
+        this.combat.weaponState.switchOffset = this.bossCinematic.getWeaponSwitchOffset();
+
+        this.raycaster.render(
+          this.world,
+          this.player.state,
+          this.elapsedSeconds,
+          this.combat.getBillboards(),
+          this.combat.particles.pool,
+          this.combat.getDynamicLights(),
+          this.bossCinematic.getAmbientBias(),
+          this.bossCinematic.getFlashlightPower()
+        );
+
+        if (this.combat.weaponState.switchOffset < 0.99) {
+          this.weaponRenderer.render(
+            this.raycaster.getContext(),
+            this.raycaster.getWidth(),
+            this.raycaster.getHeight(),
+            this.player.state,
+            this.combat.weaponState,
+            this.elapsedSeconds
+          );
+        }
+
+        this.callbacks.onFrameHudSync?.(null);
+        const cineWorkMs = performance.now() - frameStart;
+        this.updateTelemetryAndDynamicScale(rawDtMs, cineWorkMs);
+        this.rafId = requestAnimationFrame(this.tick);
+        return;
+      }
+    }
 
     // 1. Poll dual PC/Mobile controls
     const inputSnap = this.input.poll(dt);
@@ -619,6 +763,22 @@ export class GameLoop {
       this.combat.getBarrels()
     );
 
+    // 5.5 Check Level 4 ("El Trono de la Brecha") Boss Chamber threshold / Grand Blast Door (16,5)
+    if (
+      !this.player.state.isDead &&
+      !this.bossCinematicTriggeredThisRun &&
+      this.campaign.getCurrentIndex() === 3
+    ) {
+      const bossDoor = this.world.getDoorAtIndex((5 << this.world.map.widthShift) + 16);
+      const sealOpening = Boolean(
+        bossDoor && bossDoor.status !== 'closed' && bossDoor.openOffset >= 0.18
+      );
+      const crossedThreshold = this.player.state.y >= 5.25;
+      if (sealOpening || crossedThreshold) {
+        this.startBossCinematic(this.hasSeenBossCinematicEver);
+      }
+    }
+
     // 6. Update Combat, Weapons, Pickups, Hazards, Enemies & Overlord Malakor Boss
     const combatMsg = this.combat.update(
       dt,
@@ -708,6 +868,7 @@ export class GameLoop {
     SaveSystem.unlockLevel(this.campaign.getCurrentIndex() + 1);
 
     const proceedToNext = (): void => {
+      this.bossCinematicTriggeredThisRun = false;
       const nextMap = this.campaign.advanceToNextSector(this.player.state);
       this.radioDirector.resetForLevel(this.campaign.getCurrentIndex());
       this.callbacks.onClearRadio?.();

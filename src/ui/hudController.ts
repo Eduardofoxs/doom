@@ -99,6 +99,7 @@ export class HudController {
   private pausedOpen = false;
   private devPanelOpen = false;
   private modalOpen = false;
+  private cinematicActive = false;
   private lastPortraitSyncMs = performance.now();
 
   // Dirty-checking cache
@@ -411,6 +412,19 @@ export class HudController {
 
   setPausedState(paused: boolean): void {
     this.pausedOpen = paused;
+    this.syncModeBanner(this.input.getMode(), this.input.isPointerLocked());
+  }
+
+  /** Hides tactical HUD bars, crosshairs & radio popups during scripted cinematics while keeping visor blood drops */
+  setCinematicActive(active: boolean): void {
+    this.cinematicActive = active;
+    this.hudRootEl.classList.toggle('pb-hud-cinematic', active);
+    if (active) {
+      this.hideTerminalLog();
+      this.clearRadio();
+      this.toastEl.classList.remove('pb-visible');
+      window.clearTimeout(this.toastTimeout);
+    }
     this.syncModeBanner(this.input.getMode(), this.input.isPointerLocked());
   }
 
@@ -924,6 +938,7 @@ export class HudController {
       !this.pausedOpen &&
       !this.devPanelOpen &&
       !this.modalOpen &&
+      !this.cinematicActive &&
       !this.playerState.isDead;
     this.promptEl.classList.toggle('pb-hidden-prompt', !showPcPrompt);
   }
@@ -938,6 +953,30 @@ export class HudController {
         inset: 0;
         z-index: 15;
         pointer-events: none;
+      }
+      .pb-hud .pb-topbar,
+      .pb-hud .pb-boss-wrap,
+      .pb-hud .pb-crosshair,
+      .pb-hud .pb-statusbar {
+        transition: opacity 0.32s ease;
+      }
+      .pb-hud.pb-hud-cinematic .pb-topbar,
+      .pb-hud.pb-hud-cinematic .pb-boss-wrap,
+      .pb-hud.pb-hud-cinematic .pb-radio-panel,
+      .pb-hud.pb-hud-cinematic .pb-crosshair,
+      .pb-hud.pb-hud-cinematic .pb-hitmarker,
+      .pb-hud.pb-hud-cinematic .pb-headshot-tag,
+      .pb-hud.pb-hud-cinematic .pb-focus-prompt,
+      .pb-hud.pb-hud-cinematic .pb-hazard-pill,
+      .pb-hud.pb-hud-cinematic .pb-term-card,
+      .pb-hud.pb-hud-cinematic .pb-toast,
+      .pb-hud.pb-hud-cinematic .pb-prompt,
+      .pb-hud.pb-hud-cinematic .pb-statusbar {
+        opacity: 0 !important;
+        pointer-events: none !important;
+      }
+      .pb-hud.pb-hud-cinematic .pb-top-left {
+        pointer-events: auto !important;
       }
       .pb-hidden-el {
         display: none !important;

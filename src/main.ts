@@ -197,6 +197,7 @@ function bootstrapPhobosBreach(): void {
       onTerminalLog: (log) => hud?.showTerminalLog(log),
       onRadioTransmission: (tx) => hud?.enqueueRadioTransmission(tx),
       onClearRadio: () => hud?.clearRadio(),
+      onCinematicModeChange: (active) => hud?.setCinematicActive(active),
       onIntermission: (stats, nextBriefing, onContinue) =>
         hud?.showIntermission(stats, nextBriefing, onContinue),
       onCampaignVictory: (summary, finalScore, isNewRecord, onNewCampaign) =>

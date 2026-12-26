@@ -2,6 +2,15 @@ import { EnemyArchetype, WeaponId } from '../types';
 
 export type MusicTheme = 'none' | 'menu' | 'combat' | 'boss';
 
+export interface CinematicAudioGraph {
+  ctx: AudioContext;
+  out: GainNode;
+  whiteNoiseBuf: AudioBuffer | null;
+  brownNoiseBuf: AudioBuffer | null;
+  softDriveCurve: Float32Array<ArrayBuffer> | null;
+  hardDriveCurve: Float32Array<ArrayBuffer> | null;
+}
+
 function midiToFreq(midi: number): number {
   return 440 * Math.pow(2, (midi - 69) / 12);
 }
@@ -302,6 +311,20 @@ export class ProceduralSoundEngine {
     const ctx = this.ensureUnlocked();
     if (!ctx || !this.sfxBus || ctx.state !== 'running') return null;
     return { ctx, out: this.sfxBus };
+  }
+
+  /** Exposes the procedural Web Audio SFX bus and noise/waveshaper assets for scripted cinematics */
+  getCinematicAudioGraph(): CinematicAudioGraph | null {
+    const g = this.getReadySfxGraph();
+    if (!g) return null;
+    return {
+      ctx: g.ctx,
+      out: g.out,
+      whiteNoiseBuf: this.whiteNoiseBuf,
+      brownNoiseBuf: this.brownNoiseBuf,
+      softDriveCurve: this.softDriveCurve,
+      hardDriveCurve: this.hardDriveCurve
+    };
   }
 
   // ===========================================================================

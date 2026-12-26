@@ -45,6 +45,7 @@ export class InputManager {
 
   private settings: ControlSettings;
   private gameplayActive = false;
+  private cinematicSuspended = false;
   private readonly modeListeners: ((mode: DeviceInputMode, locked: boolean) => void)[] = [];
   private readonly settingsListeners: ((settings: ControlSettings) => void)[] = [];
   private readonly unexpectedUnlockListeners: (() => void)[] = [];
@@ -101,10 +102,21 @@ export class InputManager {
   /** Enables or suspends active 3D gameplay input (suspended in Main Menu, Pause, Briefing, Intermission) */
   setGameplayActive(active: boolean): void {
     this.gameplayActive = active;
-    this.touchOverlay.setGameplayAllowed(active);
+    this.touchOverlay.setGameplayAllowed(active && !this.cinematicSuspended);
     if (!active) {
       this.clearTransientInputs();
     }
+  }
+
+  /** Locks player controls & hides touch UI during scripted cinematics while preserving PC Pointer Lock */
+  setCinematicSuspended(suspended: boolean): void {
+    this.cinematicSuspended = suspended;
+    this.touchOverlay.setGameplayAllowed(this.gameplayActive && !suspended);
+    this.clearTransientInputs();
+  }
+
+  isCinematicSuspended(): boolean {
+    return this.cinematicSuspended;
   }
 
   isGameplayActive(): boolean {

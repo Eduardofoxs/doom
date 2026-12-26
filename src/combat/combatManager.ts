@@ -27,6 +27,7 @@ import {
   ScreenFxState,
   SpriteId,
   TextureId,
+  VisorBloodDrop,
   WeaponId,
   WeaponRuntimeState
 } from '../types';
@@ -246,6 +247,57 @@ export class CombatManager {
 
   setDifficulty(profile: DifficultyProfile): void {
     this.difficulty = profile;
+  }
+
+  /** Injects persistent arterial blood droplets directly onto the player's HUD visor (e.g. Boss Intro Cinematic) */
+  injectVisorBloodDrops(drops: readonly VisorBloodDrop[]): void {
+    for (let i = 0; i < drops.length; i++) {
+      if (this.screenFx.visorDrops.length >= 22) {
+        this.screenFx.visorDrops.shift();
+      }
+      this.screenFx.visorDrops.push({ ...drops[i] });
+    }
+  }
+
+  /** Rebuilds 3D props/pickups/barrels during scripted cinematics while optionally hiding 3D enemies */
+  refreshCinematicRenderQueues(elapsedSeconds: number, includeEnemies: boolean): void {
+    this.rebuildRenderQueues(elapsedSeconds, includeEnemies);
+  }
+
+  /**
+   * Stages Corporal Mateo Reyes's 3D severed remains on the Cathedral floor and positions/alerts
+   * Overlord Malakor into active combat right as Act 4 transitions back to live 3D gameplay.
+   */
+  stageBossCinematicAftermath(world: World): void {
+    const goreX = 16.0;
+    const goreY = 10.35;
+    const goreZ = world.getFloorHeight(goreX, goreY);
+
+    this.mapProps.push(
+      { x: goreX, y: goreY, z: goreZ, kind: 'blood_pool' },
+      { x: goreX - 0.34, y: goreY + 0.14, z: goreZ, kind: 'gib_pile' },
+      { x: goreX + 0.32, y: goreY + 0.2, z: goreZ, kind: 'gib_pile' },
+      { x: goreX - 0.52, y: goreY - 0.18, z: goreZ, kind: 'marine_gear' }
+    );
+    this.particles.spawnGoreGibs(goreX, goreY, goreZ + 0.36, 'red', 24);
+
+    const boss = this.enemies.getBoss();
+    if (boss && boss.aiState !== 'DEAD') {
+      const bx = 16.0;
+      const by = 14.35;
+      const bz = world.getFloorHeight(bx, by);
+      boss.x = bx;
+      boss.y = by;
+      boss.floorZ = bz;
+      boss.zOffset = bz;
+      boss.vz = 0;
+      boss.velX = 0;
+      boss.velY = 0;
+      boss.angle = -Math.PI * 0.5;
+      boss.aiState = 'CHASE';
+      boss.stateTimer = 0;
+      boss.attackCooldown = 0.85;
+    }
   }
 
   getDifficulty(): DifficultyProfile {
@@ -2222,7 +2274,7 @@ export class CombatManager {
     }
   }
 
-  private rebuildRenderQueues(elapsedSeconds: number): void {
+  private rebuildRenderQueues(elapsedSeconds: number, includeEnemies = true): void {
     this.frameBillboards.length = 0;
     this.frameLights.length = 0;
 
@@ -2331,7 +2383,9 @@ export class CombatManager {
       }
     }
 
-    this.enemies.appendRenderEntities(this.frameBillboards, this.frameLights);
+    if (includeEnemies) {
+      this.enemies.appendRenderEntities(this.frameBillboards, this.frameLights);
+    }
 
     for (let i = 0; i < this.projectiles.length; i++) {
       const pr = this.projectiles[i];

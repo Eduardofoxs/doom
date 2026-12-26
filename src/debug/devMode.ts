@@ -72,6 +72,7 @@ export class DevModeController {
       { code: 'IDAMMO', run: () => this.toggleInfiniteAmmo() },
       { code: 'IDCLIP', run: () => this.toggleNoclip() },
       { code: 'IDBOSS', run: () => this.warpToBoss() },
+      { code: 'IDCINE', run: () => this.playBossCinematic() },
       { code: 'IDLV1', run: () => this.warpToLevel(0) },
       { code: 'IDLV2', run: () => this.warpToLevel(1) },
       { code: 'IDLV3', run: () => this.warpToLevel(2) },
@@ -223,6 +224,13 @@ export class DevModeController {
     });
     this.ctx.combat.screenFx.pickupFlash = 0.55;
     this.ctx.onToast('⚡ DEV [IDBOSS]: FRENTE A OVERLORD MALAKOR (ARSENAL AL MÁXIMO)');
+    this.ctx.onSyncHud?.();
+  }
+
+  playBossCinematic(): void {
+    this.revivePlayerIfDead();
+    this.closePanel(true);
+    this.ctx.gameLoop.launchBossCinematicPreview();
     this.ctx.onSyncHud?.();
   }
 
@@ -434,6 +442,10 @@ export class DevModeController {
         <button type="button" id="pb-dev-boss" class="pb-dev-btn pb-dev-danger pb-ui-btn">☠ JEFE</button>
       </div>
 
+      <button type="button" id="pb-dev-cine" class="pb-dev-btn pb-dev-wide pb-dev-danger pb-ui-btn">
+        🎬 Ver Cinemática Jefe
+      </button>
+
       <div class="pb-dev-sec-lbl">PRUEBAS DE COMBATE</div>
       <div class="pb-dev-grid-2">
         <button type="button" id="pb-dev-kill" class="pb-dev-btn pb-ui-btn">☠ MATAR HOSTILES</button>
@@ -451,6 +463,7 @@ export class DevModeController {
     const lv2Btn = panel.querySelector('#pb-dev-lv2') as HTMLButtonElement;
     const lv3Btn = panel.querySelector('#pb-dev-lv3') as HTMLButtonElement;
     const bossBtn = panel.querySelector('#pb-dev-boss') as HTMLButtonElement;
+    const cineBtn = panel.querySelector('#pb-dev-cine') as HTMLButtonElement;
     const killBtn = panel.querySelector('#pb-dev-kill') as HTMLButtonElement;
     const boss25Btn = panel.querySelector('#pb-dev-boss25') as HTMLButtonElement;
     const closeBtn = panel.querySelector('#pb-dev-close') as HTMLButtonElement;
@@ -463,6 +476,7 @@ export class DevModeController {
     this.bindPanelBtn(lv2Btn, () => this.warpToLevel(1));
     this.bindPanelBtn(lv3Btn, () => this.warpToLevel(2));
     this.bindPanelBtn(bossBtn, () => this.warpToBoss());
+    this.bindPanelBtn(cineBtn, () => this.playBossCinematic());
     this.bindPanelBtn(killBtn, () => this.killNonBossEnemies());
     this.bindPanelBtn(boss25Btn, () => this.damageBossQuarter());
     this.bindPanelBtn(closeBtn, () => this.closePanel(true));
