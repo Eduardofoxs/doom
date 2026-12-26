@@ -6,10 +6,95 @@ const MAX_PARTICLES = 760;
 export class ParticleSystem25D {
   readonly pool: Particle25D[] = [];
   private cursor = 0;
+  private activeCount = 0;
   private readonly isLE: boolean;
+
+  // Pre-packed 32-bit colors to avoid repeated per-particle bit-packing during heavy combat
+  private readonly colSparkHot: number;
+  private readonly colSparkWarm: number;
+  private readonly colAcidBright: number;
+  private readonly colAcidGold: number;
+  private readonly colExpCore: number;
+  private readonly colExpOrange: number;
+  private readonly colExpCrimson: number;
+  private readonly colExpAcid: number;
+  private readonly colPlasma0: number;
+  private readonly colPlasma1: number;
+  private readonly colPlasmaImp1: number;
+  private readonly colBfg0: number;
+  private readonly colBfg1: number;
+  private readonly colBfgNova0: number;
+  private readonly colBfgNova1: number;
+  private readonly colBloodRed0: number;
+  private readonly colBloodRed1: number;
+  private readonly colBloodRed2: number;
+  private readonly colBloodViolet0: number;
+  private readonly colBloodViolet1: number;
+  private readonly colBloodViolet2: number;
+  private readonly colBloodGreen0: number;
+  private readonly colBloodGreen1: number;
+  private readonly colBloodGreen2: number;
+  private readonly colGibBone: number;
+  private readonly colGibViolet0: number;
+  private readonly colGibViolet1: number;
+  private readonly colGibGreen0: number;
+  private readonly colGibGreen1: number;
+  private readonly colGibRed0: number;
+  private readonly colGibRed1: number;
+  private readonly colImp0: number;
+  private readonly colImp1: number;
+  private readonly colImpImpact: number;
+  private readonly colSpec0: number;
+  private readonly colSpec1: number;
+  private readonly colSpecImpact: number;
+  private readonly colHell0: number;
+  private readonly colHell1: number;
+  private readonly colHellImpact: number;
 
   constructor(isLittleEndian: boolean) {
     this.isLE = isLittleEndian;
+
+    this.colSparkHot = this.pack(255, 235, 130);
+    this.colSparkWarm = this.pack(255, 140, 35);
+    this.colAcidBright = this.pack(105, 255, 65);
+    this.colAcidGold = this.pack(255, 210, 90);
+    this.colExpCore = this.pack(255, 250, 175);
+    this.colExpOrange = this.pack(255, 145, 30);
+    this.colExpCrimson = this.pack(235, 60, 22);
+    this.colExpAcid = this.pack(125, 255, 70);
+    this.colPlasma0 = this.pack(75, 225, 255);
+    this.colPlasma1 = this.pack(200, 250, 255);
+    this.colPlasmaImp1 = this.pack(45, 175, 255);
+    this.colBfg0 = this.pack(90, 255, 120);
+    this.colBfg1 = this.pack(220, 255, 225);
+    this.colBfgNova0 = this.pack(230, 255, 235);
+    this.colBfgNova1 = this.pack(65, 255, 105);
+    this.colBloodRed0 = this.pack(205, 16, 20);
+    this.colBloodRed1 = this.pack(132, 7, 11);
+    this.colBloodRed2 = this.pack(74, 3, 6);
+    this.colBloodViolet0 = this.pack(145, 70, 245);
+    this.colBloodViolet1 = this.pack(85, 24, 175);
+    this.colBloodViolet2 = this.pack(48, 10, 96);
+    this.colBloodGreen0 = this.pack(78, 235, 96);
+    this.colBloodGreen1 = this.pack(34, 148, 48);
+    this.colBloodGreen2 = this.pack(18, 82, 26);
+    this.colGibBone = this.pack(212, 192, 172);
+    this.colGibViolet0 = this.pack(112, 22, 155);
+    this.colGibViolet1 = this.pack(68, 10, 96);
+    this.colGibGreen0 = this.pack(44, 138, 42);
+    this.colGibGreen1 = this.pack(96, 26, 28);
+    this.colGibRed0 = this.pack(158, 14, 18);
+    this.colGibRed1 = this.pack(92, 6, 9);
+    this.colImp0 = this.pack(255, 145, 28);
+    this.colImp1 = this.pack(255, 230, 120);
+    this.colImpImpact = this.pack(255, 130, 25);
+    this.colSpec0 = this.pack(185, 65, 255);
+    this.colSpec1 = this.pack(95, 235, 255);
+    this.colSpecImpact = this.pack(175, 75, 255);
+    this.colHell0 = this.pack(55, 245, 95);
+    this.colHell1 = this.pack(200, 255, 195);
+    this.colHellImpact = this.pack(65, 255, 100);
+
     for (let i = 0; i < MAX_PARTICLES; i++) {
       this.pool.push({
         active: false,
@@ -29,8 +114,24 @@ export class ParticleSystem25D {
     }
   }
 
+  getActiveCount(): number {
+    return this.activeCount;
+  }
+
   update(dt: number, world?: World): void {
+    if (this.activeCount <= 0) return;
+
     const map = world?.map;
+    const mapMaxX = map ? map.width - 1 : 0;
+    const mapMaxY = map ? map.height - 1 : 0;
+    const mapShift = map ? map.widthShift : 0;
+    const floorHGrid = map?.floorHeightGrid;
+    const ceilHGrid = map?.ceilHeightGrid;
+    const ceilGrid = map?.ceilGrid;
+    const wallGrid = map?.wallGrid;
+
+    let remainingActive = 0;
+
     for (let i = 0; i < MAX_PARTICLES; i++) {
       const p = this.pool[i];
       if (!p.active) continue;
@@ -40,6 +141,8 @@ export class ParticleSystem25D {
         p.active = false;
         continue;
       }
+
+      remainingActive++;
 
       const prevX = p.x;
       const prevY = p.y;
@@ -52,20 +155,32 @@ export class ParticleSystem25D {
 
       let floorLimit = 0.02;
       let ceilLimit = 2.6;
-      if (map) {
-        let gx = Math.max(0, Math.min(map.width - 1, p.x | 0));
-        let gy = Math.max(0, Math.min(map.height - 1, p.y | 0));
-        let idx = (gy << map.widthShift) + gx;
+      if (map && floorHGrid && ceilHGrid && ceilGrid && wallGrid) {
+        let gx = p.x | 0;
+        if (gx < 0) gx = 0;
+        else if (gx > mapMaxX) gx = mapMaxX;
 
-        const prevGx = Math.max(0, Math.min(map.width - 1, prevX | 0));
-        const prevGy = Math.max(0, Math.min(map.height - 1, prevY | 0));
+        let gy = p.y | 0;
+        if (gy < 0) gy = 0;
+        else if (gy > mapMaxY) gy = mapMaxY;
+
+        let idx = (gy << mapShift) + gx;
+
+        let prevGx = prevX | 0;
+        if (prevGx < 0) prevGx = 0;
+        else if (prevGx > mapMaxX) prevGx = mapMaxX;
+
+        let prevGy = prevY | 0;
+        if (prevGy < 0) prevGy = 0;
+        else if (prevGy > mapMaxY) prevGy = mapMaxY;
+
         if (gx !== prevGx || gy !== prevGy) {
           const hitWall = world
             ? world.isWallOrClosedDoor(gx, gy)
-            : map.wallGrid[idx] !== TextureId.NONE;
-          const hitStepRiser = map.floorHeightGrid[idx] > prevZ + 0.04;
+            : wallGrid[idx] !== TextureId.NONE;
+          const hitStepRiser = floorHGrid[idx] > prevZ + 0.04;
           const hitCeilLintel =
-            map.ceilGrid[idx] !== TextureId.NONE && map.ceilHeightGrid[idx] < prevZ - 0.04;
+            ceilGrid[idx] !== TextureId.NONE && ceilHGrid[idx] < prevZ - 0.04;
           if (hitWall || hitStepRiser || hitCeilLintel) {
             if (gx !== prevGx) p.vx = -p.vx * 0.42;
             if (gy !== prevGy) p.vy = -p.vy * 0.42;
@@ -73,15 +188,17 @@ export class ParticleSystem25D {
             p.y = prevY;
             gx = prevGx;
             gy = prevGy;
-            idx = (gy << map.widthShift) + gx;
+            idx = (gy << mapShift) + gx;
           }
         }
 
-        floorLimit = map.floorHeightGrid[idx] + 0.02;
-        if (map.ceilGrid[idx] !== TextureId.NONE) {
-          ceilLimit = map.ceilHeightGrid[idx] - 0.02;
+        const fH = floorHGrid[idx];
+        floorLimit = fH + 0.02;
+        if (ceilGrid[idx] !== TextureId.NONE) {
+          ceilLimit = ceilHGrid[idx] - 0.02;
         } else {
-          ceilLimit = Math.max(map.ceilHeightGrid[idx], map.floorHeightGrid[idx] + 4.0);
+          const cH = ceilHGrid[idx];
+          ceilLimit = cH > fH + 4.0 ? cH : fH + 4.0;
         }
       }
 
@@ -96,15 +213,15 @@ export class ParticleSystem25D {
         p.vz = -Math.abs(p.vz) * 0.3;
       }
     }
+
+    this.activeCount = remainingActive;
   }
 
   /** Metallic sparks + gunsmoke puff when hitscan impacts walls or blast doors */
   spawnWallImpact(x: number, y: number, z: number, normX: number, normY: number): void {
-    // Hot yellow-orange ricochet sparks
     for (let i = 0; i < 7; i++) {
       const spreadX = normX * (1.2 + Math.random() * 1.8) + (Math.random() - 0.5) * 2.4;
       const spreadY = normY * (1.2 + Math.random() * 1.8) + (Math.random() - 0.5) * 2.4;
-      const hot = i % 2 === 0;
       this.emit(
         x + normX * 0.04,
         y + normY * 0.04,
@@ -114,13 +231,12 @@ export class ParticleSystem25D {
         0.8 + Math.random() * 1.8,
         5.5,
         0.028 + Math.random() * 0.02,
-        hot ? this.pack(255, 235, 130) : this.pack(255, 140, 35),
+        (i & 1) === 0 ? this.colSparkHot : this.colSparkWarm,
         true,
         0.18 + Math.random() * 0.18
       );
     }
 
-    // Rising gunsmoke puffs
     for (let i = 0; i < 3; i++) {
       const shade = 115 + ((Math.random() * 45) | 0);
       this.emit(
@@ -154,7 +270,7 @@ export class ParticleSystem25D {
         0.6 + Math.random() * 1.6,
         4.8,
         isAcid ? 0.045 : 0.03,
-        isAcid ? this.pack(105, 255, 65) : this.pack(255, 210, 90),
+        isAcid ? this.colAcidBright : this.colAcidGold,
         true,
         0.24 + Math.random() * 0.2
       );
@@ -163,19 +279,18 @@ export class ParticleSystem25D {
 
   /** Massive fireball + flying embers + toxic droplets + dark smoke on barrel detonation */
   spawnBarrelExplosion(x: number, y: number, baseZ = 0): void {
-    // 1. Blazing fireball embers & shrapnel
     for (let i = 0; i < 34; i++) {
       const ang = Math.random() * Math.PI * 2;
       const spd = 1.5 + Math.random() * 5.2;
-      const roll = i % 4;
+      const roll = i & 3;
       const col =
         roll === 0
-          ? this.pack(255, 250, 175)
+          ? this.colExpCore
           : roll === 1
-            ? this.pack(255, 145, 30)
+            ? this.colExpOrange
             : roll === 2
-              ? this.pack(235, 60, 22)
-              : this.pack(125, 255, 70);
+              ? this.colExpCrimson
+              : this.colExpAcid;
       this.emit(
         x + (Math.random() - 0.5) * 0.25,
         y + (Math.random() - 0.5) * 0.25,
@@ -191,7 +306,6 @@ export class ParticleSystem25D {
       );
     }
 
-    // 2. Billowing dark smoke cloud
     for (let i = 0; i < 14; i++) {
       const ang = Math.random() * Math.PI * 2;
       const spd = 0.4 + Math.random() * 1.6;
@@ -223,7 +337,7 @@ export class ParticleSystem25D {
       (Math.random() - 0.5) * 0.4,
       0,
       0.048,
-      Math.random() > 0.4 ? this.pack(75, 225, 255) : this.pack(200, 250, 255),
+      Math.random() > 0.4 ? this.colPlasma0 : this.colPlasma1,
       true,
       0.16
     );
@@ -242,7 +356,7 @@ export class ParticleSystem25D {
         (Math.random() - 0.35) * 2.4,
         2.0,
         0.048 + Math.random() * 0.03,
-        i % 2 === 0 ? this.pack(195, 250, 255) : this.pack(45, 175, 255),
+        (i & 1) === 0 ? this.colPlasma1 : this.colPlasmaImp1,
         true,
         0.22 + Math.random() * 0.16
       );
@@ -260,7 +374,7 @@ export class ParticleSystem25D {
         (Math.random() - 0.5) * 0.8,
         0,
         0.075,
-        i === 0 ? this.pack(90, 255, 120) : this.pack(220, 255, 225),
+        i === 0 ? this.colBfg0 : this.colBfg1,
         true,
         0.24
       );
@@ -273,6 +387,7 @@ export class ParticleSystem25D {
       this.pool[i].active = false;
     }
     this.cursor = 0;
+    this.activeCount = 0;
   }
 
   /** Visceral multi-tone arterial & coagulated blood burst when weapons strike an enemy */
@@ -294,25 +409,25 @@ export class ParticleSystem25D {
       if (colorKind === 'red') {
         col =
           tone === 0
-            ? this.pack(205, 16, 20)
+            ? this.colBloodRed0
             : tone === 1
-              ? this.pack(132, 7, 11)
-              : this.pack(74, 3, 6);
+              ? this.colBloodRed1
+              : this.colBloodRed2;
       } else if (colorKind === 'violet') {
         col =
           tone === 0
-            ? this.pack(145, 70, 245)
+            ? this.colBloodViolet0
             : tone === 1
-              ? this.pack(85, 24, 175)
-              : this.pack(48, 10, 96);
+              ? this.colBloodViolet1
+              : this.colBloodViolet2;
         fullBright = tone === 0;
       } else {
         col =
           tone === 0
-            ? this.pack(78, 235, 96)
+            ? this.colBloodGreen0
             : tone === 1
-              ? this.pack(34, 148, 48)
-              : this.pack(18, 82, 26);
+              ? this.colBloodGreen1
+              : this.colBloodGreen2;
         fullBright = tone === 0;
       }
 
@@ -349,13 +464,13 @@ export class ParticleSystem25D {
 
       let col: number;
       if (isBone) {
-        col = this.pack(212, 192, 172);
+        col = this.colGibBone;
       } else if (colorKind === 'violet') {
-        col = i & 1 ? this.pack(112, 22, 155) : this.pack(68, 10, 96);
+        col = i & 1 ? this.colGibViolet0 : this.colGibViolet1;
       } else if (colorKind === 'green') {
-        col = i & 1 ? this.pack(44, 138, 42) : this.pack(96, 26, 28);
+        col = i & 1 ? this.colGibGreen0 : this.colGibGreen1;
       } else {
-        col = i & 1 ? this.pack(158, 14, 18) : this.pack(92, 6, 9);
+        col = i & 1 ? this.colGibRed0 : this.colGibRed1;
       }
 
       this.emit(
@@ -378,11 +493,11 @@ export class ParticleSystem25D {
   spawnEnemyProjTrail(x: number, y: number, z: number, kind: ProjectileKind): void {
     let col: number;
     if (kind === 'imp_fireball') {
-      col = Math.random() > 0.4 ? this.pack(255, 145, 28) : this.pack(255, 230, 120);
+      col = Math.random() > 0.4 ? this.colImp0 : this.colImp1;
     } else if (kind === 'spectre_orb') {
-      col = Math.random() > 0.4 ? this.pack(185, 65, 255) : this.pack(95, 235, 255);
+      col = Math.random() > 0.4 ? this.colSpec0 : this.colSpec1;
     } else {
-      col = Math.random() > 0.4 ? this.pack(55, 245, 95) : this.pack(200, 255, 195);
+      col = Math.random() > 0.4 ? this.colHell0 : this.colHell1;
     }
 
     this.emit(
@@ -401,15 +516,15 @@ export class ParticleSystem25D {
   }
 
   spawnEnemyProjImpact(x: number, y: number, z: number, kind: ProjectileKind): void {
+    const col =
+      kind === 'imp_fireball'
+        ? this.colImpImpact
+        : kind === 'spectre_orb'
+          ? this.colSpecImpact
+          : this.colHellImpact;
     for (let i = 0; i < 12; i++) {
       const ang = Math.random() * Math.PI * 2;
       const spd = 1.0 + Math.random() * 2.8;
-      const col =
-        kind === 'imp_fireball'
-          ? this.pack(255, 130, 25)
-          : kind === 'spectre_orb'
-            ? this.pack(175, 75, 255)
-            : this.pack(65, 255, 100);
       this.emit(
         x,
         y,
@@ -440,7 +555,7 @@ export class ParticleSystem25D {
         (Math.random() - 0.45) * 3.4,
         1.2,
         0.08 + Math.random() * 0.06,
-        i % 3 === 0 ? this.pack(230, 255, 235) : this.pack(65, 255, 105),
+        i % 3 === 0 ? this.colBfgNova0 : this.colBfgNova1,
         true,
         0.42 + Math.random() * 0.35
       );
@@ -463,6 +578,9 @@ export class ParticleSystem25D {
     const p = this.pool[this.cursor];
     this.cursor = (this.cursor + 1) % MAX_PARTICLES;
 
+    if (!p.active) {
+      this.activeCount++;
+    }
     p.active = true;
     p.x = x;
     p.y = y;

@@ -145,9 +145,9 @@ export class FirstPersonWeaponRenderer {
   ): void {
     const sprite = this.selectFrame(wpn, elapsedSeconds);
 
-    // Scale viewmodel proportionally to shorter viewport axis so Landscape & Portrait both look balanced
+    // Scale viewmodel proportionally to shorter viewport axis across Baja/Media/Alta/Auto without aspect jump
     const shortAxis = Math.min(screenW, screenH);
-    const scale = Math.max(1.2, (shortAxis / 110) * 0.62);
+    const scale = Math.max(0.75, (shortAxis / 110) * 0.62);
     const drawW = Math.round(VM_W * scale);
     const drawH = Math.round(VM_H * scale);
 

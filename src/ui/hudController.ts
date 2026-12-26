@@ -100,6 +100,8 @@ export class HudController {
   private devPanelOpen = false;
   private modalOpen = false;
   private cinematicActive = false;
+  private showFps = true;
+  private lastTelemetry: RenderTelemetry | null = null;
   private lastPortraitSyncMs = performance.now();
 
   // Dirty-checking cache
@@ -176,7 +178,8 @@ export class HudController {
 
     this.statsEl = document.createElement('div');
     this.statsEl.className = 'pb-stats';
-    this.statsEl.textContent = '60 FPS • MOTOR 2.5D ACTIVO';
+    this.showFps = this.input.getSettings().showFps;
+    this.renderStatsLine();
 
     leftInfo.append(zoneRow, this.statsEl);
 
@@ -391,6 +394,12 @@ export class HudController {
 
     this.syncModeBanner(this.input.getMode(), this.input.isPointerLocked());
     this.input.onModeChange((mode, locked) => this.syncModeBanner(mode, locked));
+    this.input.onSettingsChange((settings) => {
+      if (settings.showFps !== this.showFps) {
+        this.showFps = settings.showFps;
+        this.renderStatsLine();
+      }
+    });
   }
 
   /** Shows or hides the entire tactical HUD (hidden while on Main Menu / Briefing) */
@@ -647,6 +656,8 @@ export class HudController {
       this.deathOverlayEl.classList.toggle('pb-hidden-death', !showDeath);
       this.crosshairEl.style.opacity = showDeath ? '0' : '1';
       if (showDeath) {
+        this.automap.setOpen(false);
+        this.hideTerminalLog();
         if (document.pointerLockElement) {
           document.exitPointerLock?.();
         }
@@ -898,10 +909,26 @@ export class HudController {
   }
 
   updateTelemetry(t: RenderTelemetry): void {
+    this.lastTelemetry = t;
     this.zoneEl.textContent = `PHOBOS BREACH // ${t.zoneName}`;
-    const modeTag = t.resolutionMode.toUpperCase();
-    this.statsEl.textContent = `${t.fps} FPS • ${t.internalWidth}×${t.internalHeight} [${modeTag}] • BAJAS ${t.enemiesKilled}/${t.enemiesTotal}`;
+    this.renderStatsLine();
     this.crosshairEl.classList.toggle('pb-flash', this.playerState.muzzleFlash > 0.25);
+  }
+
+  private renderStatsLine(): void {
+    const t = this.lastTelemetry;
+    if (!t) {
+      this.statsEl.textContent = this.showFps
+        ? '60 FPS • MOTOR 2.5D ACTIVO'
+        : `BAJAS ${this.enemies.getKilledCount()}/${this.enemies.getTotalCount()}`;
+      return;
+    }
+    if (this.showFps) {
+      const modeTag = t.resolutionMode.toUpperCase();
+      this.statsEl.textContent = `${t.fps} FPS • ${t.internalWidth}×${t.internalHeight} [${modeTag}] • BAJAS ${t.enemiesKilled}/${t.enemiesTotal}`;
+    } else {
+      this.statsEl.textContent = `BAJAS ${t.enemiesKilled}/${t.enemiesTotal}`;
+    }
   }
 
   showToast(message: string): void {
@@ -1772,6 +1799,97 @@ export class HudController {
         .pb-portrait-canvas {
           width: 28px;
           height: 32px;
+        }
+      }
+
+      /* Compact Small Landscape Phones: keep Top Bar, Boss Bar, Radio, Prompts & Status Bar strictly non-overlapping */
+      @media (max-height: 460px) and (orientation: landscape) {
+        .pb-topbar {
+          padding-top: calc(env(safe-area-inset-top, 0px) + 4px);
+          padding-bottom: 4px;
+        }
+        .pb-zone {
+          font-size: 10.5px;
+        }
+        .pb-stats {
+          font-size: 9.5px;
+          margin-top: 1px;
+        }
+        .pb-wpn-badge {
+          display: none;
+        }
+        .pb-gear-btn {
+          font-size: 10px;
+          padding: 4px 8px;
+        }
+        .pb-boss-wrap {
+          top: calc(env(safe-area-inset-top, 0px) + 38px);
+          left: 42%;
+          width: min(248px, 34vw);
+          padding: 4px 7px;
+        }
+        .pb-boss-hdr {
+          font-size: 9.5px;
+          margin-bottom: 2px;
+        }
+        .pb-boss-track {
+          height: 11px;
+        }
+        .pb-term-card,
+        .pb-term-card.pb-term-easter {
+          top: calc(env(safe-area-inset-top, 0px) + 40px);
+          width: min(270px, 42vw);
+          max-height: calc(100dvh - 110px);
+          overflow-y: auto;
+          padding: 6px 9px;
+        }
+        .pb-term-art-cv {
+          max-width: 168px;
+        }
+        .pb-toast {
+          top: calc(env(safe-area-inset-top, 0px) + 42px);
+          font-size: 10px;
+          padding: 3px 9px;
+        }
+        .pb-focus-prompt {
+          top: calc(50% + 17px);
+          font-size: 10px;
+          padding: 3px 8px;
+        }
+        .pb-hazard-pill {
+          bottom: calc(env(safe-area-inset-bottom, 0px) + 48px);
+          font-size: 9.5px;
+          padding: 2px 8px;
+        }
+        .pb-statusbar {
+          gap: 5px;
+          padding: 2px 7px;
+          bottom: calc(env(safe-area-inset-bottom, 0px) + 3px);
+        }
+        .pb-slots-cell,
+        .pb-pool-txt {
+          display: none;
+        }
+        .pb-stat-cell {
+          min-width: 38px;
+        }
+        .pb-ammo-cell {
+          min-width: 44px;
+          padding: 0 5px;
+        }
+        .pb-stat-lbl {
+          font-size: 7px;
+        }
+        .pb-stat-num {
+          font-size: 13.5px;
+        }
+        .pb-portrait-bezel {
+          width: 28px;
+          height: 32px;
+        }
+        .pb-portrait-canvas {
+          width: 24px;
+          height: 28px;
         }
       }
     `;

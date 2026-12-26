@@ -469,6 +469,7 @@ export class GameLoop {
   restartMission(): void {
     this.abortBossCinematicIfActive();
     this.bossCinematicTriggeredThisRun = false;
+    this.callbacks.onHideModals?.();
     const map = this.world.map;
     this.paused = false;
     this.pausedForTransition = false;
@@ -543,6 +544,9 @@ export class GameLoop {
       p.viewZOffset = 0;
       p.eyeZ = p.z + 0.5;
       p.angle = Math.PI * 0.5;
+      p.pitch = 0;
+      p.shakeAngleOffset = 0;
+      p.shakeZOffset = 0;
       p.velX = 0;
       p.velY = 0;
       this.world.forceOpenDoor(16, 5);
@@ -649,7 +653,8 @@ export class GameLoop {
           this.combat.particles.pool,
           this.combat.getDynamicLights(),
           this.bossCinematic.getAmbientBias(),
-          this.bossCinematic.getFlashlightPower()
+          this.bossCinematic.getFlashlightPower(),
+          this.combat.particles.getActiveCount() > 0
         );
 
         if (this.combat.weaponState.switchOffset < 0.99) {
@@ -780,6 +785,7 @@ export class GameLoop {
     }
 
     // 6. Update Combat, Weapons, Pickups, Hazards, Enemies & Overlord Malakor Boss
+    const wasAlive = !this.player.state.isDead;
     const combatMsg = this.combat.update(
       dt,
       this.elapsedSeconds,
@@ -787,6 +793,10 @@ export class GameLoop {
       this.player.state,
       this.world
     );
+    if (wasAlive && this.player.state.isDead) {
+      this.sound.clearTransientSfxTimers();
+      this.input.clearTransientInputs();
+    }
     if (combatMsg) {
       this.callbacks.onHudMessage?.(combatMsg);
     }
@@ -811,7 +821,8 @@ export class GameLoop {
       this.combat.particles.pool,
       this.combat.getDynamicLights(),
       this.combat.bossHudInfo.ambientBias,
-      this.combat.screenFx.flashlightPower
+      this.combat.screenFx.flashlightPower,
+      this.combat.particles.getActiveCount() > 0
     );
 
     // 8. Render crisp procedural first-person weapon viewmodel
@@ -939,8 +950,8 @@ export class GameLoop {
 
   private applyViewportResolution(): void {
     const rect = this.canvas.getBoundingClientRect();
-    const cssW = Math.max(240, rect.width || window.innerWidth);
-    const cssH = Math.max(240, rect.height || window.innerHeight);
+    const cssW = Math.max(120, rect.width || window.innerWidth);
+    const cssH = Math.max(120, rect.height || window.innerHeight);
     const aspect = cssW / cssH;
 
     const targetShortAxis =
@@ -953,14 +964,23 @@ export class GameLoop {
 
     if (aspect >= 1) {
       internalH = targetShortAxis;
-      internalW = Math.round(targetShortAxis * aspect);
+      internalW = targetShortAxis * aspect;
     } else {
       internalW = targetShortAxis;
-      internalH = Math.round(targetShortAxis / aspect);
+      internalH = targetShortAxis / aspect;
     }
 
-    internalW = Math.max(160, Math.min(860, internalW & ~1));
-    internalH = Math.max(160, Math.min(860, internalH & ~1));
+    // Preserve exact viewport aspect ratio on 20:9 / 21:9 phones & ultrawide monitors so crosshair/headshots never drift
+    const maxAxis = 960;
+    const longest = Math.max(internalW, internalH);
+    if (longest > maxAxis) {
+      const clampScale = maxAxis / longest;
+      internalW *= clampScale;
+      internalH *= clampScale;
+    }
+
+    internalW = Math.max(120, Math.round(internalW) & ~1);
+    internalH = Math.max(120, Math.round(internalH) & ~1);
 
     this.raycaster.resize(internalW, internalH);
   }

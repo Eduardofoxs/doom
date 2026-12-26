@@ -109,6 +109,7 @@ export class BossCinematicDirector {
   private startAngle = Math.PI * 0.5;
   private startPitch = 0;
   private targetFloorZ = 0;
+  private boundPlayerState: PlayerState | null = null;
 
   // Dynamic raycaster lighting & weapon lowering outputs read by GameLoop
   private currentAmbientBias = 0;
@@ -209,6 +210,12 @@ export class BossCinematicDirector {
     if (!this.active) return;
     if (paused) {
       this.stopFlatlineTone();
+    } else if (
+      this.elapsed >= FLATLINE_START_SEC &&
+      this.elapsed < ACT3_END_SEC &&
+      this.firedCues.has('act3_flatline')
+    ) {
+      this.startFlatlineTone();
     }
   }
 
@@ -218,6 +225,12 @@ export class BossCinematicDirector {
     if (!this.active) return;
     this.active = false;
     this.skipVisible = false;
+    if (this.boundPlayerState) {
+      this.boundPlayerState.pitch = 0;
+      this.boundPlayerState.shakeAngleOffset = 0;
+      this.boundPlayerState.shakeZOffset = 0;
+      this.boundPlayerState = null;
+    }
     this.rootEl.classList.add('pb-bc-hidden');
     this.skipBtnEl.classList.add('pb-bc-skip-hidden');
     this.topBarEl.style.transform = 'translateY(-102%)';
@@ -245,6 +258,7 @@ export class BossCinematicDirector {
     this.startAngle = opts.playerState.angle;
     this.startPitch = opts.playerState.pitch;
     this.targetFloorZ = opts.thresholdFloorZ;
+    this.boundPlayerState = opts.playerState;
 
     this.currentAmbientBias = 2;
     this.currentFlashlightPower = 1.0;
@@ -285,6 +299,22 @@ export class BossCinematicDirector {
     if (!this.aftermathStaged) {
       this.aftermathStaged = true;
       this.callbacks.onStageArenaAftermath();
+    }
+
+    if (this.boundPlayerState) {
+      const p = this.boundPlayerState;
+      p.x = 16.0;
+      p.y = 6.25;
+      p.z = this.targetFloorZ;
+      p.eyeZ = this.targetFloorZ + 0.5;
+      p.vz = 0;
+      p.velX = 0;
+      p.velY = 0;
+      p.viewZOffset = 0;
+      p.angle = Math.PI * 0.5;
+      p.pitch = 0;
+      p.shakeAngleOffset = 0;
+      p.shakeZOffset = 0;
     }
 
     this.sound.setMusicDucked(false);
@@ -368,6 +398,7 @@ export class BossCinematicDirector {
   private finishInternal(wasSkipped: boolean): void {
     this.active = false;
     this.skipVisible = false;
+    this.boundPlayerState = null;
     this.rootEl.classList.add('pb-bc-hidden');
     this.skipBtnEl.classList.add('pb-bc-skip-hidden');
     this.stageCanvas.style.opacity = '1';
@@ -2510,11 +2541,23 @@ export class BossCinematicDirector {
   }
 
   private syncCanvasAspect(): void {
-    const vw = Math.max(320, window.innerWidth || 384);
-    const vh = Math.max(200, window.innerHeight || 216);
+    const vw = Math.max(180, window.innerWidth || 384);
+    const vh = Math.max(180, window.innerHeight || 216);
     const aspect = vw / vh;
-    const targetH = 216;
-    const targetW = Math.max(320, Math.min(512, Math.round(targetH * aspect)));
+    let targetW: number;
+    let targetH: number;
+    if (aspect >= 1) {
+      targetH = 216;
+      targetW = Math.round(targetH * aspect);
+      if (targetW > 560) {
+        const s = 560 / targetW;
+        targetW = 560;
+        targetH = Math.max(160, Math.round(targetH * s));
+      }
+    } else {
+      targetW = 240;
+      targetH = Math.min(480, Math.max(216, Math.round(targetW / aspect)));
+    }
     if (this.stageCanvas.width !== targetW || this.stageCanvas.height !== targetH) {
       this.stageCanvas.width = targetW;
       this.stageCanvas.height = targetH;

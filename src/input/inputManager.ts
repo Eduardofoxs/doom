@@ -127,6 +127,8 @@ export class InputManager {
     this.keysDown.clear();
     this.mouseDeltaX = 0;
     this.mouseDeltaY = 0;
+    this.smoothedTouchLookRad = 0;
+    this.smoothedTouchPitchDelta = 0;
     this.mouseFireHeld = false;
     this.isLeftMouseDown = false;
     this.isRightMouseDragging = false;
@@ -513,7 +515,8 @@ export class InputManager {
       sfxVolume: 0.8,
       touchControlsScale: 1.0,
       crtFilter: false,
-      invertY: false
+      invertY: false,
+      showFps: true
     };
     try {
       const raw = localStorage.getItem(STORAGE_KEY);
@@ -548,7 +551,9 @@ export class InputManager {
         crtFilter:
           typeof parsed.crtFilter === 'boolean' ? parsed.crtFilter : defaults.crtFilter,
         invertY:
-          typeof parsed.invertY === 'boolean' ? parsed.invertY : defaults.invertY
+          typeof parsed.invertY === 'boolean' ? parsed.invertY : defaults.invertY,
+        showFps:
+          typeof parsed.showFps === 'boolean' ? parsed.showFps : defaults.showFps
       };
     } catch {
       return defaults;

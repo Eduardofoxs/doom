@@ -736,6 +736,45 @@ export class MateoRadioPanel {
       .pb-radio-panel.pb-radio-distorted .pb-radio-txt {
         color: #ffe8ef;
       }
+      @media (max-height: 460px) and (orientation: landscape) {
+        .pb-radio-panel,
+        .pb-radio-panel.pb-radio-boss-offset {
+          top: calc(env(safe-area-inset-top, 0px) + 38px);
+          right: calc(env(safe-area-inset-right, 0px) + 10px);
+          width: min(244px, 38vw);
+          padding: 4px 7px;
+        }
+        .pb-radio-hdr {
+          margin-bottom: 3px;
+          padding-bottom: 2px;
+        }
+        .pb-radio-chan {
+          font-size: 8px;
+        }
+        .pb-radio-sig {
+          font-size: 7.5px;
+          padding: 1px 4px;
+        }
+        .pb-radio-body {
+          gap: 6px;
+        }
+        .pb-radio-face-bezel {
+          width: 32px;
+          height: 36px;
+        }
+        .pb-radio-face-cv {
+          width: 28px;
+          height: 32px;
+        }
+        .pb-radio-wave-cv {
+          height: 11px;
+        }
+        .pb-radio-txt {
+          font-size: 9.2px;
+          line-height: 1.26;
+          min-height: 20px;
+        }
+      }
     `;
     document.head.appendChild(style);
   }

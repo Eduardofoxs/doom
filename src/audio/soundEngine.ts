@@ -69,6 +69,7 @@ const BOSS_CHOIR: readonly number[] = [
 export class ProceduralSoundEngine {
   private ctx: AudioContext | null = null;
   private sfxBus: GainNode | null = null;
+  private activeSfxVoiceBus: GainNode | null = null;
   private musicBus: GainNode | null = null;
   private activeTrackBus: GainNode | null = null;
 
@@ -209,6 +210,14 @@ export class ProceduralSoundEngine {
 
     this.sfxBus = sfx;
     this.musicBus = music;
+    this.activeSfxVoiceBus = this.createFreshSfxVoiceBus(ctx, sfx);
+  }
+
+  private createFreshSfxVoiceBus(ctx: AudioContext, sfxMaster: GainNode): GainNode {
+    const voiceBus = ctx.createGain();
+    voiceBus.gain.value = 1.0;
+    voiceBus.connect(sfxMaster);
+    return voiceBus;
   }
 
   private buildProceduralBuffers(ctx: AudioContext): void {
@@ -283,12 +292,34 @@ export class ProceduralSoundEngine {
     return this.musicVolume * (this.musicDucked ? 0.38 : 1.0);
   }
 
-  /** Cancels any delayed weapon pump/reload timers when resetting level or returning to menu */
+  /** Cancels any delayed weapon pump/reload timers and flushes in-flight gameplay SFX voices cleanly */
   clearTransientSfxTimers(): void {
     for (const id of this.pendingPumpTimeouts) {
       window.clearTimeout(id);
     }
     this.pendingPumpTimeouts.length = 0;
+    this.flushActiveSfxVoices();
+  }
+
+  private flushActiveSfxVoices(): void {
+    if (!this.ctx || !this.sfxBus || !this.activeSfxVoiceBus) return;
+    const oldVoiceBus = this.activeSfxVoiceBus;
+    this.activeSfxVoiceBus = this.createFreshSfxVoiceBus(this.ctx, this.sfxBus);
+    const t = this.ctx.currentTime;
+    try {
+      oldVoiceBus.gain.cancelScheduledValues(t);
+      oldVoiceBus.gain.setValueAtTime(oldVoiceBus.gain.value, t);
+      oldVoiceBus.gain.linearRampToValueAtTime(0.0001, t + 0.035);
+      window.setTimeout(() => {
+        try {
+          oldVoiceBus.disconnect();
+        } catch {
+          // Ignore
+        }
+      }, 60);
+    } catch {
+      // Ignore
+    }
   }
 
   private canPlayThrottled(key: string, minIntervalMs: number): boolean {
@@ -307,6 +338,16 @@ export class ProceduralSoundEngine {
   }
 
   private getReadySfxGraph(): { ctx: AudioContext; out: GainNode } | null {
+    if (this.sfxVolume <= 0.001) return null;
+    const ctx = this.ensureUnlocked();
+    if (!ctx || !this.sfxBus || ctx.state !== 'running') return null;
+    if (!this.activeSfxVoiceBus) {
+      this.activeSfxVoiceBus = this.createFreshSfxVoiceBus(ctx, this.sfxBus);
+    }
+    return { ctx, out: this.activeSfxVoiceBus };
+  }
+
+  private getReadyUiGraph(): { ctx: AudioContext; out: GainNode } | null {
     if (this.sfxVolume <= 0.001) return null;
     const ctx = this.ensureUnlocked();
     if (!ctx || !this.sfxBus || ctx.state !== 'running') return null;
@@ -1308,13 +1349,13 @@ export class ProceduralSoundEngine {
   // ===========================================================================
 
   playUiClick(): void {
-    const g = this.getReadySfxGraph();
+    const g = this.getReadyUiGraph();
     if (!g) return;
     this.quickTone(g.ctx, g.out, 'triangle', 740, 920, g.ctx.currentTime, 0.035, 0.14);
   }
 
   playUiConfirm(): void {
-    const g = this.getReadySfxGraph();
+    const g = this.getReadyUiGraph();
     if (!g) return;
     const t = g.ctx.currentTime;
     this.quickTone(g.ctx, g.out, 'triangle', 587.33, 587.33, t, 0.055, 0.18);

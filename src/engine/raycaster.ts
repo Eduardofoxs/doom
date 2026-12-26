@@ -4,6 +4,7 @@ import {
   DynamicLight,
   LIGHT_LEVELS,
   LightFxKind,
+  LevelMap,
   Particle25D,
   PlayerState,
   TEX_MASK,
@@ -18,6 +19,7 @@ import { World } from './world';
 const MAX_DDA_STEPS = 96;
 const MAX_GRATE_SLICES = 2048;
 const MAX_DEPTH_ITEMS = 3072;
+const MAX_DYN_LIGHTS = 64;
 const FOG_DISTANCE_SCALE = 2.45;
 const FLASHLIGHT_MAX_RANGE = 11.2;
 const FLASHLIGHT_INV_RANGE = 1 / FLASHLIGHT_MAX_RANGE;
@@ -73,9 +75,53 @@ export class Raycaster {
   private readonly grateFloorH = new Float32Array(MAX_GRATE_SLICES);
   private readonly grateCeilH = new Float32Array(MAX_GRATE_SLICES);
 
-  // Reusable depth-sorting pool (zero per-frame heap churn)
+  // Preallocated flat dynamic light buffers + per-tile AABB culling scratch (zero per-frame heap churn)
+  private packedLightCount = 0;
+  private readonly dynX = new Float32Array(MAX_DYN_LIGHTS);
+  private readonly dynY = new Float32Array(MAX_DYN_LIGHTS);
+  private readonly dynRSq = new Float32Array(MAX_DYN_LIGHTS);
+  private readonly dynInvRSq = new Float32Array(MAX_DYN_LIGHTS);
+  private readonly dynInt = new Float32Array(MAX_DYN_LIGHTS);
+  private readonly dynMinGX = new Int32Array(MAX_DYN_LIGHTS);
+  private readonly dynMaxGX = new Int32Array(MAX_DYN_LIGHTS);
+  private readonly dynMinGY = new Int32Array(MAX_DYN_LIGHTS);
+  private readonly dynMaxGY = new Int32Array(MAX_DYN_LIGHTS);
+  private readonly cellDynIdx = new Int32Array(MAX_DYN_LIGHTS);
+
+  // Reusable depth-sorting pool + explicit non-recursive QuickSort stack (zero per-frame heap churn)
   private readonly depthPool: DepthSortEntry[] = [];
   private readonly activeDepthList: DepthSortEntry[] = [];
+  private readonly sortStackLo = new Int32Array(64);
+  private readonly sortStackHi = new Int32Array(64);
+
+  // Cached per-frame & per-column scalar state to eliminate per-column closures and per-step return objects
+  private curMap!: LevelMap;
+  private curFallbackFrame!: TextureFrame;
+  private curSkyPixels!: Uint32Array;
+  private curSkyW = 0;
+  private curSkyH = 0;
+  private curSkyVScale = 1;
+  private curPosX = 0;
+  private curPosY = 0;
+  private curEyeZ = 0.5;
+  private curProjPlaneDist = 1;
+  private curHorizon = 135;
+  private curAmbientBias = 0;
+  private curLavaFrameIdx = 0;
+  private curAcidFrameIdx = 0;
+  private curPortalFrameIdx = 0;
+
+  private colX = 0;
+  private colRayDirX = 1;
+  private colRayDirY = 0;
+  private colSkyX = 0;
+  private colFlashPeak = 0;
+  private colHasFlash = false;
+  private colYTop = 0;
+  private colYBot = 0;
+  private colMaxDepth = 0.04;
+  private flatCeilProjExact = 0;
+  private flatFloorProjExact = 0;
 
   constructor(
     canvas: HTMLCanvasElement,
@@ -162,23 +208,23 @@ export class Raycaster {
     particles: readonly Particle25D[] = [],
     dynamicLights: readonly DynamicLight[] = [],
     ambientLightBias = 0,
-    flashlightPower = 1.0
+    flashlightPower = 1.0,
+    hasActiveParticles = true
   ): void {
     const w = this.width;
     const h = this.height;
     const buf = this.buf32;
     const zBuf = this.zBuffer;
     const depthBuf = this.depthBuffer;
-    const isLE = this.textures.isLittleEndian;
 
     const map = world.map;
+    this.curMap = map;
     const mapW = map.width;
     const mapH = map.height;
     const mapMaskX = mapW - 1;
     const mapMaskY = mapH - 1;
     const mapShift = map.widthShift;
     const wallGrid = map.wallGrid;
-    const floorGrid = map.floorGrid;
     const ceilGrid = map.ceilGrid;
     const lightGrid = map.lightGrid;
     const lightFxGrid = map.lightFxGrid;
@@ -198,17 +244,43 @@ export class Raycaster {
       const p2 = pulse * pulse;
       this.alarmBoostLut[k] = (2 + p2 * 7) | 0;
       this.alarmTintR[k] = (14 + p2 * 64) | 0;
-      this.alarmDimGB[k] = (232 - p2 * 72) | 0; // /256 fixed-point green/blue attenuation
+      this.alarmDimGB[k] = (232 - p2 * 72) | 0;
     }
+
+    // Pre-pack active dynamic lights into flat typed arrays with grid AABBs for O(1) tile rejection
+    let pLightCount = 0;
+    const rawLightLen = dynamicLights.length;
+    for (let i = 0; i < rawLightLen && pLightCount < MAX_DYN_LIGHTS; i++) {
+      const l = dynamicLights[i];
+      const r = l.radius;
+      const inten = l.intensity;
+      if (r <= 0.05 || inten <= 0.1) continue;
+      const rSq = r * r;
+      this.dynX[pLightCount] = l.x;
+      this.dynY[pLightCount] = l.y;
+      this.dynRSq[pLightCount] = rSq;
+      this.dynInvRSq[pLightCount] = 1.0 / rSq;
+      this.dynInt[pLightCount] = inten;
+      this.dynMinGX[pLightCount] = Math.floor(l.x - r);
+      this.dynMaxGX[pLightCount] = Math.floor(l.x + r);
+      this.dynMinGY[pLightCount] = Math.floor(l.y - r);
+      this.dynMaxGY[pLightCount] = Math.floor(l.y + r);
+      pLightCount++;
+    }
+    this.packedLightCount = pLightCount;
 
     const texById = this.textures.byId;
     const fallbackFrame = texById[TextureId.TECH_WALL]!.frames[0];
+    this.curFallbackFrame = fallbackFrame;
 
     const sky = this.textures.skyboxes[map.skyTheme] ?? this.textures.skybox;
     const skyW = sky.width;
     const skyMaskX = skyW - 1;
     const skyH = sky.height;
     const skyPixels = sky.pixels;
+    this.curSkyW = skyW;
+    this.curSkyH = skyH;
+    this.curSkyPixels = skyPixels;
 
     const posX = player.x;
     const posY = player.y;
@@ -217,9 +289,8 @@ export class Raycaster {
     const camMaxZ = Math.max(camMinZ + 0.04, ceilHGrid[startCellIdx] - 0.08);
     const eyeZ = Math.max(camMinZ, Math.min(camMaxZ, player.eyeZ + player.shakeZOffset));
     const viewAngle = player.angle + player.shakeAngleOffset;
-    const dynLightCount = dynamicLights.length;
 
-    // Aspect-accurate camera plane for both Landscape & Portrait
+    // Aspect-accurate camera plane for both Landscape & Portrait across all resolution scales
     const aspect = w / h;
     const baseTanHalfVFov = 0.58 + player.fovBoost;
     const planeLen = Math.max(0.64 + player.fovBoost, baseTanHalfVFov * aspect);
@@ -242,7 +313,7 @@ export class Raycaster {
     const rowFlashTbl = this.rowFlashTable;
     const rowFlashFpTbl = this.rowFlashFpTable;
 
-    // Center the Tactical Flashlight vertical cone on screen center (crosshair = h * 0.5), not horizon!
+    // Center the Tactical Flashlight vertical cone on screen center (crosshair = h * 0.5)
     const screenCenterY = h * 0.5;
     const invScreenHalfH = 1 / Math.max(1, screenCenterY);
 
@@ -259,132 +330,28 @@ export class Raycaster {
     const lavaTex = texById[TextureId.LAVA]!;
     const acidTex = texById[TextureId.ACID]!;
     const portalTex = texById[TextureId.PORTAL_WALL]!;
-    const lavaFrameIdx = ((elapsedSeconds * lavaTex.fps) | 0) % lavaTex.frames.length;
-    const acidFrameIdx = ((elapsedSeconds * acidTex.fps) | 0) % acidTex.frames.length;
-    const portalFrameIdx = ((elapsedSeconds * portalTex.fps) | 0) % portalTex.frames.length;
+    this.curLavaFrameIdx = ((elapsedSeconds * lavaTex.fps) | 0) % lavaTex.frames.length;
+    this.curAcidFrameIdx = ((elapsedSeconds * acidTex.fps) | 0) % acidTex.frames.length;
+    this.curPortalFrameIdx = ((elapsedSeconds * portalTex.fps) | 0) % portalTex.frames.length;
 
     const invTwoPi = 1 / (Math.PI * 2);
     const skyVScale = (skyH - 20) / Math.max(100, h * 0.94);
 
+    this.curPosX = posX;
+    this.curPosY = posY;
+    this.curEyeZ = eyeZ;
+    this.curProjPlaneDist = projPlaneDist;
+    this.curHorizon = horizon;
+    this.curAmbientBias = ambientLightBias;
+    this.curSkyVScale = skyVScale;
+
     let grateCount = 0;
-
-    // Helper closure for vertical wall/step/lintel/door stripes (inlined by V8 JIT)
-    const drawVerticalWallSpan = (
-      colX: number,
-      y0: number,
-      y1: number,
-      perpDist: number,
-      texId: number,
-      texX: number,
-      worldRefTopZ: number,
-      worldSpanZ: number,
-      lightCellIdx: number,
-      hitSide: number,
-      wx: number,
-      wy: number,
-      colFlashVal: number,
-      upperBulkheadTexId: number
-    ): void => {
-      if (y1 < y0) return;
-      const wallFrame = this.resolveFrame(
-        texId,
-        lavaFrameIdx,
-        acidFrameIdx,
-        portalFrameIdx,
-        fallbackFrame
-      );
-      const ambient = lightGrid[lightCellIdx];
-      const fxMode = lightFxGrid[lightCellIdx];
-      const alarmPhase = (lightCellIdx >> 2) & 3;
-      const fxBoost =
-        fxMode === LightFxKind.FLICKER
-          ? this.flickerLut[lightCellIdx & 7]
-          : fxMode === LightFxKind.EMERGENCY_RED
-            ? this.alarmBoostLut[alarmPhase]
-            : 0;
-      const flashBoost =
-        perpDist < FLASHLIGHT_MAX_RANGE
-          ? (colFlashVal * (1 - perpDist * FLASHLIGHT_INV_RANGE) * FLASHLIGHT_PEAK_BOOST) | 0
-          : 0;
-      const nearAura = perpDist < 2.2 ? ((1 - perpDist * 0.45) * 5) | 0 : 0;
-      const dirPenalty = hitSide === 1 ? 4 : 0;
-      const fogPenalty = (perpDist * FOG_DISTANCE_SCALE) | 0;
-      const dynBoost =
-        dynLightCount > 0
-          ? this.sampleDynamicLights(wx, wy, dynamicLights, dynLightCount)
-          : 0;
-
-      let baseWallLight =
-        ambient + fxBoost + nearAura - dirPenalty - fogPenalty + dynBoost + ambientLightBias;
-      if (baseWallLight < 0) baseWallLight = 0;
-      else if (baseWallLight >= LIGHT_LEVELS) baseWallLight = LIGHT_LEVELS - 1;
-
-      const fullUnitPx = projPlaneDist / perpDist;
-      const refTopExact = horizon - (worldRefTopZ - eyeZ) * fullUnitPx;
-      const spanPx = fullUnitPx * worldSpanZ;
-      const stepFp = ((TEX_SIZE * 65536) / Math.max(0.5, spanPx)) | 0;
-      let texPosFp = ((y0 - refTopExact) * stepFp) | 0;
-
-      // Single-panel human-height fixtures (terminals, exit switches, blood warnings) don't repeat on upper rafters
-      const isSinglePanelFixture =
-        upperBulkheadTexId !== TextureId.NONE &&
-        (texId === TextureId.TERMINAL_WALL ||
-          texId === TextureId.EXIT_SWITCH ||
-          texId === TextureId.EXIT_SWITCH_ON ||
-          texId === TextureId.WALL_BLOOD_WARNING);
-      const fixtureSplitRow = isSinglePanelFixture ? Math.ceil(refTopExact) : -1;
-      const upperFrame = isSinglePanelFixture
-        ? this.resolveFrame(
-            upperBulkheadTexId,
-            lavaFrameIdx,
-            acidFrameIdx,
-            portalFrameIdx,
-            fallbackFrame
-          )
-        : wallFrame;
-
-      let pIdx = y0 * w + colX;
-      if (fxMode === LightFxKind.EMERGENCY_RED) {
-        for (let y = y0; y <= y1; y++) {
-          const texY = (texPosFp >>> 16) & TEX_MASK;
-          texPosFp += stepFp;
-          let wl = baseWallLight + ((flashBoost * rowFlashFpTbl[y]) >> 8);
-          if (wl >= LIGHT_LEVELS) wl = LIGHT_LEVELS - 1;
-          const frames = y < fixtureSplitRow ? upperFrame.shaded : wallFrame.shaded;
-          buf[pIdx] = this.applyEmergencyRedTint(
-            frames[wl][(texY << TEX_SHIFT) + texX],
-            alarmPhase,
-            isLE
-          );
-          depthBuf[pIdx] = perpDist;
-          pIdx += w;
-        }
-      } else if (flashBoost > 0 || isSinglePanelFixture) {
-        for (let y = y0; y <= y1; y++) {
-          const texY = (texPosFp >>> 16) & TEX_MASK;
-          texPosFp += stepFp;
-          let wl = baseWallLight + ((flashBoost * rowFlashFpTbl[y]) >> 8);
-          if (wl >= LIGHT_LEVELS) wl = LIGHT_LEVELS - 1;
-          const frames = y < fixtureSplitRow ? upperFrame.shaded : wallFrame.shaded;
-          buf[pIdx] = frames[wl][(texY << TEX_SHIFT) + texX];
-          depthBuf[pIdx] = perpDist;
-          pIdx += w;
-        }
-      } else {
-        const shadedTex = wallFrame.shaded[baseWallLight];
-        for (let y = y0; y <= y1; y++) {
-          const texY = (texPosFp >>> 16) & TEX_MASK;
-          texPosFp += stepFp;
-          buf[pIdx] = shadedTex[(texY << TEX_SHIFT) + texX];
-          depthBuf[pIdx] = perpDist;
-          pIdx += w;
-        }
-      }
-    };
+    const invW2 = 2 / w;
 
     // --- FRONT-TO-BACK ZERO-OVERDRAW MULTI-HEIGHT PORTAL DDA PASS ---
     for (let x = 0; x < w; x++) {
-      const cameraX = (2 * x) / w - 1;
+      // Pixel-center optical ray keeps low-res (196p) and high-res (380p) locked onto CSS 50% crosshair
+      const cameraX = (x + 0.5) * invW2 - 1;
       const hConeRaw = 1 - cameraX * cameraX * 1.95;
       const colFlash = hConeRaw > 0 ? hConeRaw * flashlightPower : 0;
       const rayDirX = dirX + planeX * cameraX;
@@ -393,6 +360,16 @@ export class Raycaster {
       let normAngle = Math.atan2(rayDirY, rayDirX) * invTwoPi;
       if (normAngle < 0) normAngle += 1;
       const skyX = ((normAngle * skyW) | 0) & skyMaskX;
+
+      this.colX = x;
+      this.colRayDirX = rayDirX;
+      this.colRayDirY = rayDirY;
+      this.colSkyX = skyX;
+      this.colFlashPeak = colFlash * FLASHLIGHT_PEAK_BOOST;
+      this.colHasFlash = this.colFlashPeak > 0.05;
+      this.colYTop = 0;
+      this.colYBot = h - 1;
+      this.colMaxDepth = 0.04;
 
       let mapX = posX | 0;
       let mapY = posY | 0;
@@ -420,172 +397,11 @@ export class Raycaster {
         sideDistY = (mapY + 1.0 - posY) * deltaDistY;
       }
 
-      let yTop = 0;
-      let yBot = h - 1;
-      let maxColDepth = 0.04;
-
       let currIdx = ((mapY & mapMaskY) << mapShift) + (mapX & mapMaskX);
       let currFloorH = floorHGrid[currIdx];
       let currCeilH = ceilHGrid[currIdx];
 
-      // Helper to render currIdx's visible ceiling & floor horizontal spans up to `segEndDist`
-      const renderSectorFlatsUpTo = (
-        sectorIdx: number,
-        secFloorH: number,
-        secCeilH: number,
-        segEndDist: number,
-        nextIsOpenSky: boolean
-      ): { ceilProjExact: number; floorProjExact: number } => {
-        const safeDist = segEndDist < 0.03 ? 0.03 : segEndDist;
-        const invDist = projPlaneDist / safeDist;
-        const ceilProjExact = horizon - (secCeilH - eyeZ) * invDist;
-        const floorProjExact = horizon + (eyeZ - secFloorH) * invDist;
-
-        const ceilId = ceilGrid[sectorIdx];
-        const secAmbient = lightGrid[sectorIdx];
-        const secFxMode = lightFxGrid[sectorIdx];
-        const secAlarmPhase = (sectorIdx >> 2) & 3;
-        const secFxBoost =
-          secFxMode === LightFxKind.FLICKER
-            ? this.flickerLut[sectorIdx & 7]
-            : secFxMode === LightFxKind.EMERGENCY_RED
-              ? this.alarmBoostLut[secAlarmPhase]
-              : 0;
-
-        // 1. Ceiling / Open Skybox span of `sectorIdx`
-        if (ceilId === TextureId.NONE) {
-          // If transitioning outdoor -> outdoor, don't clip sky prematurely above higher neighbor sky
-          if (!nextIsOpenSky) {
-            let skyEnd = Math.ceil(ceilProjExact) - 1;
-            if (skyEnd > yBot) skyEnd = yBot;
-            if (skyEnd >= yTop) {
-              let pIdx = yTop * w + x;
-              for (let y = yTop; y <= skyEnd; y++) {
-                let skyY = (skyH - 22 - (horizon - y) * skyVScale) | 0;
-                if (skyY < 0) skyY = 0;
-                else if (skyY >= skyH) skyY = skyH - 1;
-                buf[pIdx] = skyPixels[skyY * skyW + skyX];
-                depthBuf[pIdx] = 1e6;
-                pIdx += w;
-              }
-              if (1e6 > maxColDepth) maxColDepth = 1e6;
-              yTop = skyEnd + 1;
-            }
-          }
-        } else if (secCeilH > eyeZ) {
-          let cEnd = Math.ceil(ceilProjExact) - 1;
-          if (cEnd >= horizon) cEnd = horizon - 1;
-          if (cEnd > yBot) cEnd = yBot;
-          if (cEnd >= yTop) {
-            const cTex = texById[ceilId];
-            const cFrame = cTex ? cTex.frames[0] : fallbackFrame;
-            const ceilScale = (secCeilH - eyeZ) * projPlaneDist;
-            let pIdx = yTop * w + x;
-
-            for (let y = yTop; y <= cEnd; y++) {
-              const dist = ceilScale * invDyTbl[y];
-              if (dist > maxColDepth) maxColDepth = dist;
-              const wx = posX + rayDirX * dist;
-              const wy = posY + rayDirY * dist;
-              const tx = ((wx * TEX_SIZE) | 0) & TEX_MASK;
-              const ty = ((wy * TEX_SIZE) | 0) & TEX_MASK;
-
-              const dynBoost =
-                dynLightCount > 0
-                  ? this.sampleDynamicLights(wx, wy, dynamicLights, dynLightCount)
-                  : 0;
-              const flashBoost =
-                dist < FLASHLIGHT_MAX_RANGE
-                  ? (colFlash *
-                      rowFlashTbl[y] *
-                      (1 - dist * FLASHLIGHT_INV_RANGE) *
-                      FLASHLIGHT_PEAK_BOOST) |
-                    0
-                  : 0;
-              const fog = (dist * FOG_DISTANCE_SCALE) | 0;
-              let light =
-                secAmbient + secFxBoost + flashBoost - fog - 2 + dynBoost + ambientLightBias;
-              if (light < 0) light = 0;
-              else if (light >= LIGHT_LEVELS) light = LIGHT_LEVELS - 1;
-
-              let col = cFrame.shaded[light][(ty << TEX_SHIFT) + tx];
-              if (secFxMode === LightFxKind.EMERGENCY_RED) {
-                col = this.applyEmergencyRedTint(col, secAlarmPhase, isLE);
-              }
-              buf[pIdx] = col;
-              depthBuf[pIdx] = dist;
-              pIdx += w;
-            }
-            yTop = cEnd + 1;
-          }
-        }
-
-        // 2. Floor span of `sectorIdx`
-        if (secFloorH < eyeZ && yTop <= yBot) {
-          let fStart = Math.floor(floorProjExact) + 1;
-          if (fStart <= horizon) fStart = horizon + 1;
-          if (fStart < yTop) fStart = yTop;
-          if (fStart <= yBot) {
-            const floorId = floorGrid[sectorIdx];
-            const fFrame = this.resolveFrame(
-              floorId,
-              lavaFrameIdx,
-              acidFrameIdx,
-              portalFrameIdx,
-              fallbackFrame
-            );
-            const floorScale = (eyeZ - secFloorH) * projPlaneDist;
-            let pIdx = fStart * w + x;
-
-            for (let y = fStart; y <= yBot; y++) {
-              const dist = floorScale * invDyTbl[y];
-              if (dist > maxColDepth) maxColDepth = dist;
-              const wx = posX + rayDirX * dist;
-              const wy = posY + rayDirY * dist;
-              const tx = ((wx * TEX_SIZE) | 0) & TEX_MASK;
-              const ty = ((wy * TEX_SIZE) | 0) & TEX_MASK;
-
-              const dynBoost =
-                dynLightCount > 0
-                  ? this.sampleDynamicLights(wx, wy, dynamicLights, dynLightCount)
-                  : 0;
-              const flashBoost =
-                dist < FLASHLIGHT_MAX_RANGE
-                  ? (colFlash *
-                      rowFlashTbl[y] *
-                      (1 - dist * FLASHLIGHT_INV_RANGE) *
-                      FLASHLIGHT_PEAK_BOOST) |
-                    0
-                  : 0;
-              const nearAura = dist < 2.2 ? ((1 - dist * 0.45) * 5) | 0 : 0;
-              const fog = (dist * FOG_DISTANCE_SCALE) | 0;
-              let light =
-                secAmbient +
-                secFxBoost +
-                flashBoost +
-                nearAura -
-                fog +
-                dynBoost +
-                ambientLightBias;
-              if (light < 0) light = 0;
-              else if (light >= LIGHT_LEVELS) light = LIGHT_LEVELS - 1;
-
-              let col = fFrame.shaded[light][(ty << TEX_SHIFT) + tx];
-              if (secFxMode === LightFxKind.EMERGENCY_RED) {
-                col = this.applyEmergencyRedTint(col, secAlarmPhase, isLE);
-              }
-              buf[pIdx] = col;
-              depthBuf[pIdx] = dist;
-              pIdx += w;
-            }
-            yBot = fStart - 1;
-          }
-        }
-
-        return { ceilProjExact, floorProjExact };
-      };
-
-      for (let step = 0; step < MAX_DDA_STEPS && yTop <= yBot; step++) {
+      for (let step = 0; step < MAX_DDA_STEPS && this.colYTop <= this.colYBot; step++) {
         const prevDoor = world.getDoorAtIndex(currIdx);
         const prevDoorFrameTex = prevDoor ? prevDoor.frameTexture : TextureId.NONE;
 
@@ -605,19 +421,19 @@ export class Raycaster {
 
         // Map boundary solid wall hit
         if (mapX < 0 || mapX >= mapW || mapY < 0 || mapY >= mapH) {
-          renderSectorFlatsUpTo(currIdx, currFloorH, currCeilH, bDist, false);
-          if (yTop <= yBot) {
+          this.renderSectorFlatsUpTo(currIdx, currFloorH, currCeilH, bDist, false);
+          if (this.colYTop <= this.colYBot) {
             const hwx = posX + rayDirX * bDist;
             const hwy = posY + rayDirY * bDist;
             let wx = side === 0 ? hwy : hwx;
             wx -= Math.floor(wx);
             let tx = (wx * TEX_SIZE) | 0;
             if ((side === 0 && rayDirX < 0) || (side === 1 && rayDirY > 0)) tx = TEX_MASK - tx;
-            if (bDist > maxColDepth) maxColDepth = bDist;
-            drawVerticalWallSpan(
+            if (bDist > this.colMaxDepth) this.colMaxDepth = bDist;
+            this.drawVerticalWallSpan(
               x,
-              yTop,
-              yBot,
+              this.colYTop,
+              this.colYBot,
               bDist,
               TextureId.TECH_WALL,
               tx & TEX_MASK,
@@ -630,7 +446,7 @@ export class Raycaster {
               colFlash,
               TextureId.NONE
             );
-            yTop = yBot + 1;
+            this.colYTop = this.colYBot + 1;
           }
           break;
         }
@@ -647,14 +463,11 @@ export class Raycaster {
           ceilGrid[currIdx] === TextureId.NONE &&
           ceilGrid[nextIdx] === TextureId.NONE;
 
-        const { ceilProjExact, floorProjExact } = renderSectorFlatsUpTo(
-          currIdx,
-          currFloorH,
-          currCeilH,
-          bDist,
-          nextIsOpenSky
-        );
-        if (yTop > yBot) break;
+        this.renderSectorFlatsUpTo(currIdx, currFloorH, currCeilH, bDist, nextIsOpenSky);
+        if (this.colYTop > this.colYBot) break;
+
+        const ceilProjExact = this.flatCeilProjExact;
+        const floorProjExact = this.flatFloorProjExact;
 
         const hitWorldX = posX + rayDirX * bDist;
         const hitWorldY = posY + rayDirY * bDist;
@@ -673,11 +486,11 @@ export class Raycaster {
             upperWallGrid[nextIdx] !== TextureId.NONE
               ? upperWallGrid[nextIdx]
               : TextureId.TECH_WALL;
-          if (bDist > maxColDepth) maxColDepth = bDist;
-          drawVerticalWallSpan(
+          if (bDist > this.colMaxDepth) this.colMaxDepth = bDist;
+          this.drawVerticalWallSpan(
             x,
-            yTop,
-            yBot,
+            this.colYTop,
+            this.colYBot,
             bDist,
             hitTex,
             boundaryTexX,
@@ -690,7 +503,7 @@ export class Raycaster {
             colFlash,
             upperBulkhead
           );
-          yTop = yBot + 1;
+          this.colYTop = this.colYBot + 1;
           break;
         }
 
@@ -703,8 +516,8 @@ export class Raycaster {
         if (nextCeilH < currCeilH && !nextIsOpenSky) {
           const nextCeilExact = horizon - (nextCeilH - eyeZ) * invBDist;
           let uEnd = Math.ceil(nextCeilExact) - 1;
-          if (uEnd > yBot) uEnd = yBot;
-          if (uEnd >= yTop) {
+          if (uEnd > this.colYBot) uEnd = this.colYBot;
+          if (uEnd >= this.colYTop) {
             const uTex =
               door && door.frameTexture !== TextureId.NONE
                 ? door.frameTexture
@@ -713,10 +526,10 @@ export class Raycaster {
                   : upperWallGrid[nextIdx] !== TextureId.NONE
                     ? upperWallGrid[nextIdx]
                     : TextureId.TECH_WALL;
-            if (bDist > maxColDepth) maxColDepth = bDist;
-            drawVerticalWallSpan(
+            if (bDist > this.colMaxDepth) this.colMaxDepth = bDist;
+            this.drawVerticalWallSpan(
               x,
-              yTop,
+              this.colYTop,
               uEnd,
               bDist,
               uTex,
@@ -730,30 +543,30 @@ export class Raycaster {
               colFlash,
               TextureId.NONE
             );
-            yTop = uEnd + 1;
+            this.colYTop = uEnd + 1;
           }
         }
         if (!nextIsOpenSky) {
           const portalCeilClip = Math.ceil(ceilProjExact);
-          if (portalCeilClip > yTop) yTop = portalCeilClip;
+          if (portalCeilClip > this.colYTop) this.colYTop = portalCeilClip;
         }
-        if (yTop > yBot) break;
+        if (this.colYTop > this.colYBot) break;
 
         // 2B. Lower Wall Step (Stair Riser / Balcony Face / Ledge)
         if (nextFloorH > currFloorH) {
           const nextFloorExact = horizon + (eyeZ - nextFloorH) * invBDist;
           let lStart = Math.floor(nextFloorExact) + 1;
-          if (lStart < yTop) lStart = yTop;
-          if (lStart <= yBot) {
+          if (lStart < this.colYTop) lStart = this.colYTop;
+          if (lStart <= this.colYBot) {
             const lTex =
               lowerWallGrid[nextIdx] !== TextureId.NONE
                 ? lowerWallGrid[nextIdx]
                 : TextureId.TECH_WALL;
-            if (bDist > maxColDepth) maxColDepth = bDist;
-            drawVerticalWallSpan(
+            if (bDist > this.colMaxDepth) this.colMaxDepth = bDist;
+            this.drawVerticalWallSpan(
               x,
               lStart,
-              yBot,
+              this.colYBot,
               bDist,
               lTex,
               boundaryTexX,
@@ -766,12 +579,12 @@ export class Raycaster {
               colFlash,
               TextureId.NONE
             );
-            yBot = lStart - 1;
+            this.colYBot = lStart - 1;
           }
         }
         const portalFloorClip = Math.floor(floorProjExact);
-        if (portalFloorClip < yBot) yBot = portalFloorClip;
-        if (yTop > yBot) break;
+        if (portalFloorClip < this.colYBot) this.colYBot = portalFloorClip;
+        if (this.colYTop > this.colYBot) break;
 
         // 2C. Interactive Sliding Door / Secret Wall inside `nextIdx`
         if (door !== undefined && door.openOffset < 0.99) {
@@ -783,11 +596,11 @@ export class Raycaster {
               if ((side === 0 && rayDirX < 0) || (side === 1 && rayDirY > 0)) {
                 secTexX = TEX_MASK - secTexX;
               }
-              if (bDist > maxColDepth) maxColDepth = bDist;
-              drawVerticalWallSpan(
+              if (bDist > this.colMaxDepth) this.colMaxDepth = bDist;
+              this.drawVerticalWallSpan(
                 x,
-                yTop,
-                yBot,
+                this.colYTop,
+                this.colYBot,
                 bDist,
                 door.texture,
                 secTexX & TEX_MASK,
@@ -800,7 +613,7 @@ export class Raycaster {
                 colFlash,
                 TextureId.NONE
               );
-              yTop = yBot + 1;
+              this.colYTop = this.colYBot + 1;
               break;
             }
           } else {
@@ -815,17 +628,17 @@ export class Raycaster {
                 const localU = hitCoord - cellStart;
                 if (localU >= openOffset) {
                   // Render the 0.5-tile doorway alcove ceiling & floor up to the recessed slab
-                  renderSectorFlatsUpTo(nextIdx, nextFloorH, nextCeilH, doorDist, false);
-                  if (yTop <= yBot) {
+                  this.renderSectorFlatsUpTo(nextIdx, nextFloorH, nextCeilH, doorDist, false);
+                  if (this.colYTop <= this.colYBot) {
                     let dTexX = ((localU - openOffset) * TEX_SIZE) | 0;
                     if (dTexX < 0) dTexX = 0;
                     else if (dTexX > TEX_MASK) dTexX = TEX_MASK;
                     const doorSpan = Math.max(0.5, nextCeilH - nextFloorH);
-                    if (doorDist > maxColDepth) maxColDepth = doorDist;
-                    drawVerticalWallSpan(
+                    if (doorDist > this.colMaxDepth) this.colMaxDepth = doorDist;
+                    this.drawVerticalWallSpan(
                       x,
-                      yTop,
-                      yBot,
+                      this.colYTop,
+                      this.colYBot,
                       doorDist,
                       door.texture,
                       dTexX,
@@ -838,7 +651,7 @@ export class Raycaster {
                       colFlash,
                       TextureId.NONE
                     );
-                    yTop = yBot + 1;
+                    this.colYTop = this.colYBot + 1;
                   }
                   break;
                 }
@@ -865,9 +678,7 @@ export class Raycaster {
           const dirPenalty = side === 1 ? 4 : 0;
           const fogPenalty = (bDist * FOG_DISTANCE_SCALE) | 0;
           const dynBoost =
-            dynLightCount > 0
-              ? this.sampleDynamicLights(hitWorldX, hitWorldY, dynamicLights, dynLightCount)
-              : 0;
+            pLightCount > 0 ? this.samplePackedLightsAtPoint(hitWorldX, hitWorldY) : 0;
           let light =
             ambient + fxBoost + nearAura - dirPenalty - fogPenalty + dynBoost + ambientLightBias;
           if (light < 0) light = 0;
@@ -889,11 +700,11 @@ export class Raycaster {
         currCeilH = nextCeilH;
       }
 
-      // Fill any residual horizon pixels beyond MAX_DDA_STEPS with deep pitch-dark fog
-      if (yTop <= yBot) {
+      // Fill any residual horizon pixels beyond MAX_DDA_STEPS with deep pitch-dark fog or sky
+      if (this.colYTop <= this.colYBot) {
         if (ceilGrid[currIdx] === TextureId.NONE) {
-          let pIdx = yTop * w + x;
-          for (let y = yTop; y <= yBot; y++) {
+          let pIdx = this.colYTop * w + x;
+          for (let y = this.colYTop; y <= this.colYBot; y++) {
             let skyY = (skyH - 22 - (horizon - y) * skyVScale) | 0;
             if (skyY < 0) skyY = 0;
             else if (skyY >= skyH) skyY = skyH - 1;
@@ -901,19 +712,19 @@ export class Raycaster {
             depthBuf[pIdx] = 1e6;
             pIdx += w;
           }
-          maxColDepth = 1e6;
+          this.colMaxDepth = 1e6;
         } else {
-          let pIdx = yTop * w + x;
-          for (let y = yTop; y <= yBot; y++) {
+          let pIdx = this.colYTop * w + x;
+          for (let y = this.colYTop; y <= this.colYBot; y++) {
             buf[pIdx] = this.packedFogColor;
             depthBuf[pIdx] = 32.0;
             pIdx += w;
           }
-          if (32.0 > maxColDepth) maxColDepth = 32.0;
+          if (32.0 > this.colMaxDepth) this.colMaxDepth = 32.0;
         }
       }
 
-      zBuf[x] = maxColDepth;
+      zBuf[x] = this.colMaxDepth;
     }
 
     // --- PASS D: Z-BUFFERED 2.5D SPRITES, PARTICLES & TRANSPARENT GRATES ---
@@ -926,14 +737,13 @@ export class Raycaster {
       dirY,
       planeX,
       planeY,
-      planeLen,
       projPlaneDist,
       horizon,
       grateCount,
       billboards,
       particles,
-      dynamicLights,
-      flashlightPower
+      flashlightPower,
+      hasActiveParticles
     );
 
     // Flush pixel buffer to canvas
@@ -950,6 +760,422 @@ export class Raycaster {
     }
   }
 
+  /**
+   * Zero-allocation sector ceiling & floor span renderer with per-tile dynamic light AABB culling
+   * and fast paths for unlit / non-flashlight pixels.
+   */
+  private renderSectorFlatsUpTo(
+    sectorIdx: number,
+    secFloorH: number,
+    secCeilH: number,
+    segEndDist: number,
+    nextIsOpenSky: boolean
+  ): void {
+    const projPlaneDist = this.curProjPlaneDist;
+    const horizon = this.curHorizon;
+    const eyeZ = this.curEyeZ;
+
+    const safeDist = segEndDist < 0.03 ? 0.03 : segEndDist;
+    const invDist = projPlaneDist / safeDist;
+    const ceilProjExact = horizon - (secCeilH - eyeZ) * invDist;
+    const floorProjExact = horizon + (eyeZ - secFloorH) * invDist;
+    this.flatCeilProjExact = ceilProjExact;
+    this.flatFloorProjExact = floorProjExact;
+
+    let yTop = this.colYTop;
+    let yBot = this.colYBot;
+    if (yTop > yBot) return;
+
+    const w = this.width;
+    const x = this.colX;
+    const buf = this.buf32;
+    const depthBuf = this.depthBuffer;
+    const map = this.curMap;
+    const ceilId = map.ceilGrid[sectorIdx];
+
+    // Check whether either ceiling or floor span will actually draw pixels before doing light setup
+    const drawsSky = ceilId === TextureId.NONE && !nextIsOpenSky && Math.ceil(ceilProjExact) - 1 >= yTop;
+    let cEnd = -1;
+    let drawsIndoorCeil = false;
+    if (ceilId !== TextureId.NONE && secCeilH > eyeZ) {
+      cEnd = Math.ceil(ceilProjExact) - 1;
+      if (cEnd >= horizon) cEnd = horizon - 1;
+      if (cEnd > yBot) cEnd = yBot;
+      drawsIndoorCeil = cEnd >= yTop;
+    }
+
+    if (drawsSky) {
+      let skyEnd = Math.ceil(ceilProjExact) - 1;
+      if (skyEnd > yBot) skyEnd = yBot;
+      const skyW = this.curSkyW;
+      const skyH = this.curSkyH;
+      const skyX = this.colSkyX;
+      const skyVScale = this.curSkyVScale;
+      const skyPixels = this.curSkyPixels;
+      let pIdx = yTop * w + x;
+      for (let y = yTop; y <= skyEnd; y++) {
+        let skyY = (skyH - 22 - (horizon - y) * skyVScale) | 0;
+        if (skyY < 0) skyY = 0;
+        else if (skyY >= skyH) skyY = skyH - 1;
+        buf[pIdx] = skyPixels[skyY * skyW + skyX];
+        depthBuf[pIdx] = 1e6;
+        pIdx += w;
+      }
+      if (1e6 > this.colMaxDepth) this.colMaxDepth = 1e6;
+      yTop = skyEnd + 1;
+      this.colYTop = yTop;
+    }
+
+    let fStart = yBot + 1;
+    let drawsFloor = false;
+    if (secFloorH < eyeZ && yTop <= yBot) {
+      fStart = Math.floor(floorProjExact) + 1;
+      if (fStart <= horizon) fStart = horizon + 1;
+      if (fStart < yTop) fStart = yTop;
+      drawsFloor = fStart <= yBot;
+    }
+
+    if (!drawsIndoorCeil && !drawsFloor) return;
+
+    // Filter packed dynamic lights against this 1x1 grid tile [sx, sx+1] x [sy, sy+1]
+    const totalLights = this.packedLightCount;
+    let cellDynCount = 0;
+    if (totalLights > 0) {
+      const sx = sectorIdx & (map.width - 1);
+      const sy = sectorIdx >> map.widthShift;
+      const sx1 = sx + 1;
+      const sy1 = sy + 1;
+      for (let li = 0; li < totalLights; li++) {
+        if (
+          sx < this.dynMinGX[li] ||
+          sx > this.dynMaxGX[li] ||
+          sy < this.dynMinGY[li] ||
+          sy > this.dynMaxGY[li]
+        ) {
+          continue;
+        }
+        const lx = this.dynX[li];
+        const ly = this.dynY[li];
+        const cx = lx < sx ? sx : lx > sx1 ? sx1 : lx;
+        const cy = ly < sy ? sy : ly > sy1 ? sy1 : ly;
+        const dx = lx - cx;
+        const dy = ly - cy;
+        if (dx * dx + dy * dy < this.dynRSq[li]) {
+          this.cellDynIdx[cellDynCount++] = li;
+        }
+      }
+    }
+
+    const secAmbient = map.lightGrid[sectorIdx];
+    const secFxMode = map.lightFxGrid[sectorIdx];
+    const secAlarmPhase = (sectorIdx >> 2) & 3;
+    const secFxBoost =
+      secFxMode === LightFxKind.FLICKER
+        ? this.flickerLut[sectorIdx & 7]
+        : secFxMode === LightFxKind.EMERGENCY_RED
+          ? this.alarmBoostLut[secAlarmPhase]
+          : 0;
+    const baseSectorLight = secAmbient + secFxBoost + this.curAmbientBias;
+    const isEmergencyRed = secFxMode === LightFxKind.EMERGENCY_RED;
+    const isLE = this.textures.isLittleEndian;
+    const posX = this.curPosX;
+    const posY = this.curPosY;
+    const rayDirX = this.colRayDirX;
+    const rayDirY = this.colRayDirY;
+    const invDyTbl = this.invDyTable;
+    const rowFlashTbl = this.rowFlashTable;
+    const hasFlash = this.colHasFlash;
+    const colFlashPeak = this.colFlashPeak;
+    let maxColDepth = this.colMaxDepth;
+
+    // 1. Indoor Ceiling span
+    if (drawsIndoorCeil) {
+      if (cEnd > yBot) cEnd = yBot;
+      if (cEnd >= yTop) {
+        const cTex = this.textures.byId[ceilId];
+        const cFrame = cTex ? cTex.frames[0] : this.curFallbackFrame;
+        const cShaded = cFrame.shaded;
+        const ceilScale = (secCeilH - eyeZ) * projPlaneDist;
+        const ceilBaseLight = baseSectorLight - 2;
+        let pIdx = yTop * w + x;
+
+        if (cellDynCount === 0 && !isEmergencyRed) {
+          if (!hasFlash) {
+            for (let y = yTop; y <= cEnd; y++) {
+              const dist = ceilScale * invDyTbl[y];
+              if (dist > maxColDepth) maxColDepth = dist;
+              const tx = (((posX + rayDirX * dist) * TEX_SIZE) | 0) & TEX_MASK;
+              const ty = (((posY + rayDirY * dist) * TEX_SIZE) | 0) & TEX_MASK;
+              let light = ceilBaseLight - ((dist * FOG_DISTANCE_SCALE) | 0);
+              if (light < 0) light = 0;
+              else if (light >= LIGHT_LEVELS) light = LIGHT_LEVELS - 1;
+              buf[pIdx] = cShaded[light][(ty << TEX_SHIFT) + tx];
+              depthBuf[pIdx] = dist;
+              pIdx += w;
+            }
+          } else {
+            for (let y = yTop; y <= cEnd; y++) {
+              const dist = ceilScale * invDyTbl[y];
+              if (dist > maxColDepth) maxColDepth = dist;
+              const tx = (((posX + rayDirX * dist) * TEX_SIZE) | 0) & TEX_MASK;
+              const ty = (((posY + rayDirY * dist) * TEX_SIZE) | 0) & TEX_MASK;
+              const flashBoost =
+                dist < FLASHLIGHT_MAX_RANGE
+                  ? (colFlashPeak * rowFlashTbl[y] * (1 - dist * FLASHLIGHT_INV_RANGE)) | 0
+                  : 0;
+              let light = ceilBaseLight + flashBoost - ((dist * FOG_DISTANCE_SCALE) | 0);
+              if (light < 0) light = 0;
+              else if (light >= LIGHT_LEVELS) light = LIGHT_LEVELS - 1;
+              buf[pIdx] = cShaded[light][(ty << TEX_SHIFT) + tx];
+              depthBuf[pIdx] = dist;
+              pIdx += w;
+            }
+          }
+        } else {
+          for (let y = yTop; y <= cEnd; y++) {
+            const dist = ceilScale * invDyTbl[y];
+            if (dist > maxColDepth) maxColDepth = dist;
+            const wx = posX + rayDirX * dist;
+            const wy = posY + rayDirY * dist;
+            const tx = ((wx * TEX_SIZE) | 0) & TEX_MASK;
+            const ty = ((wy * TEX_SIZE) | 0) & TEX_MASK;
+
+            const dynBoost =
+              cellDynCount > 0 ? this.sampleCellLights(wx, wy, cellDynCount) : 0;
+            const flashBoost =
+              hasFlash && dist < FLASHLIGHT_MAX_RANGE
+                ? (colFlashPeak * rowFlashTbl[y] * (1 - dist * FLASHLIGHT_INV_RANGE)) | 0
+                : 0;
+            let light = ceilBaseLight + flashBoost + dynBoost - ((dist * FOG_DISTANCE_SCALE) | 0);
+            if (light < 0) light = 0;
+            else if (light >= LIGHT_LEVELS) light = LIGHT_LEVELS - 1;
+
+            let col = cShaded[light][(ty << TEX_SHIFT) + tx];
+            if (isEmergencyRed) {
+              col = this.applyEmergencyRedTint(col, secAlarmPhase, isLE);
+            }
+            buf[pIdx] = col;
+            depthBuf[pIdx] = dist;
+            pIdx += w;
+          }
+        }
+        yTop = cEnd + 1;
+      }
+    }
+
+    // 2. Floor span
+    if (secFloorH < eyeZ && yTop <= yBot) {
+      if (fStart < yTop) fStart = yTop;
+      if (fStart <= yBot) {
+        const floorId = map.floorGrid[sectorIdx];
+        const fFrame = this.resolveFrame(
+          floorId,
+          this.curLavaFrameIdx,
+          this.curAcidFrameIdx,
+          this.curPortalFrameIdx,
+          this.curFallbackFrame
+        );
+        const fShaded = fFrame.shaded;
+        const floorScale = (eyeZ - secFloorH) * projPlaneDist;
+        let pIdx = fStart * w + x;
+
+        if (cellDynCount === 0 && !isEmergencyRed) {
+          if (!hasFlash) {
+            for (let y = fStart; y <= yBot; y++) {
+              const dist = floorScale * invDyTbl[y];
+              if (dist > maxColDepth) maxColDepth = dist;
+              const tx = (((posX + rayDirX * dist) * TEX_SIZE) | 0) & TEX_MASK;
+              const ty = (((posY + rayDirY * dist) * TEX_SIZE) | 0) & TEX_MASK;
+              const nearAura = dist < 2.2 ? ((1 - dist * 0.45) * 5) | 0 : 0;
+              let light = baseSectorLight + nearAura - ((dist * FOG_DISTANCE_SCALE) | 0);
+              if (light < 0) light = 0;
+              else if (light >= LIGHT_LEVELS) light = LIGHT_LEVELS - 1;
+              buf[pIdx] = fShaded[light][(ty << TEX_SHIFT) + tx];
+              depthBuf[pIdx] = dist;
+              pIdx += w;
+            }
+          } else {
+            for (let y = fStart; y <= yBot; y++) {
+              const dist = floorScale * invDyTbl[y];
+              if (dist > maxColDepth) maxColDepth = dist;
+              const tx = (((posX + rayDirX * dist) * TEX_SIZE) | 0) & TEX_MASK;
+              const ty = (((posY + rayDirY * dist) * TEX_SIZE) | 0) & TEX_MASK;
+              const flashBoost =
+                dist < FLASHLIGHT_MAX_RANGE
+                  ? (colFlashPeak * rowFlashTbl[y] * (1 - dist * FLASHLIGHT_INV_RANGE)) | 0
+                  : 0;
+              const nearAura = dist < 2.2 ? ((1 - dist * 0.45) * 5) | 0 : 0;
+              let light =
+                baseSectorLight + flashBoost + nearAura - ((dist * FOG_DISTANCE_SCALE) | 0);
+              if (light < 0) light = 0;
+              else if (light >= LIGHT_LEVELS) light = LIGHT_LEVELS - 1;
+              buf[pIdx] = fShaded[light][(ty << TEX_SHIFT) + tx];
+              depthBuf[pIdx] = dist;
+              pIdx += w;
+            }
+          }
+        } else {
+          for (let y = fStart; y <= yBot; y++) {
+            const dist = floorScale * invDyTbl[y];
+            if (dist > maxColDepth) maxColDepth = dist;
+            const wx = posX + rayDirX * dist;
+            const wy = posY + rayDirY * dist;
+            const tx = ((wx * TEX_SIZE) | 0) & TEX_MASK;
+            const ty = ((wy * TEX_SIZE) | 0) & TEX_MASK;
+
+            const dynBoost =
+              cellDynCount > 0 ? this.sampleCellLights(wx, wy, cellDynCount) : 0;
+            const flashBoost =
+              hasFlash && dist < FLASHLIGHT_MAX_RANGE
+                ? (colFlashPeak * rowFlashTbl[y] * (1 - dist * FLASHLIGHT_INV_RANGE)) | 0
+                : 0;
+            const nearAura = dist < 2.2 ? ((1 - dist * 0.45) * 5) | 0 : 0;
+            let light =
+              baseSectorLight +
+              flashBoost +
+              nearAura +
+              dynBoost -
+              ((dist * FOG_DISTANCE_SCALE) | 0);
+            if (light < 0) light = 0;
+            else if (light >= LIGHT_LEVELS) light = LIGHT_LEVELS - 1;
+
+            let col = fShaded[light][(ty << TEX_SHIFT) + tx];
+            if (isEmergencyRed) {
+              col = this.applyEmergencyRedTint(col, secAlarmPhase, isLE);
+            }
+            buf[pIdx] = col;
+            depthBuf[pIdx] = dist;
+            pIdx += w;
+          }
+        }
+        yBot = fStart - 1;
+      }
+    }
+
+    this.colYTop = yTop;
+    this.colYBot = yBot;
+    this.colMaxDepth = maxColDepth;
+  }
+
+  private drawVerticalWallSpan(
+    colX: number,
+    y0: number,
+    y1: number,
+    perpDist: number,
+    texId: number,
+    texX: number,
+    worldRefTopZ: number,
+    worldSpanZ: number,
+    lightCellIdx: number,
+    hitSide: number,
+    wx: number,
+    wy: number,
+    colFlashVal: number,
+    upperBulkheadTexId: number
+  ): void {
+    if (y1 < y0) return;
+    const map = this.curMap;
+    const fallbackFrame = this.curFallbackFrame;
+    const wallFrame = this.resolveFrame(
+      texId,
+      this.curLavaFrameIdx,
+      this.curAcidFrameIdx,
+      this.curPortalFrameIdx,
+      fallbackFrame
+    );
+    const ambient = map.lightGrid[lightCellIdx];
+    const fxMode = map.lightFxGrid[lightCellIdx];
+    const alarmPhase = (lightCellIdx >> 2) & 3;
+    const fxBoost =
+      fxMode === LightFxKind.FLICKER
+        ? this.flickerLut[lightCellIdx & 7]
+        : fxMode === LightFxKind.EMERGENCY_RED
+          ? this.alarmBoostLut[alarmPhase]
+          : 0;
+    const flashBoost =
+      perpDist < FLASHLIGHT_MAX_RANGE
+        ? (colFlashVal * (1 - perpDist * FLASHLIGHT_INV_RANGE) * FLASHLIGHT_PEAK_BOOST) | 0
+        : 0;
+    const nearAura = perpDist < 2.2 ? ((1 - perpDist * 0.45) * 5) | 0 : 0;
+    const dirPenalty = hitSide === 1 ? 4 : 0;
+    const fogPenalty = (perpDist * FOG_DISTANCE_SCALE) | 0;
+    const dynBoost =
+      this.packedLightCount > 0 ? this.samplePackedLightsAtPoint(wx, wy) : 0;
+
+    let baseWallLight =
+      ambient + fxBoost + nearAura - dirPenalty - fogPenalty + dynBoost + this.curAmbientBias;
+    if (baseWallLight < 0) baseWallLight = 0;
+    else if (baseWallLight >= LIGHT_LEVELS) baseWallLight = LIGHT_LEVELS - 1;
+
+    const fullUnitPx = this.curProjPlaneDist / perpDist;
+    const refTopExact = this.curHorizon - (worldRefTopZ - this.curEyeZ) * fullUnitPx;
+    const spanPx = fullUnitPx * worldSpanZ;
+    const stepFp = ((TEX_SIZE * 65536) / Math.max(0.5, spanPx)) | 0;
+    let texPosFp = ((y0 - refTopExact) * stepFp) | 0;
+
+    // Single-panel human-height fixtures (terminals, exit switches, blood warnings) don't repeat on upper rafters
+    const isSinglePanelFixture =
+      upperBulkheadTexId !== TextureId.NONE &&
+      (texId === TextureId.TERMINAL_WALL ||
+        texId === TextureId.EXIT_SWITCH ||
+        texId === TextureId.EXIT_SWITCH_ON ||
+        texId === TextureId.WALL_BLOOD_WARNING);
+    const fixtureSplitRow = isSinglePanelFixture ? Math.ceil(refTopExact) : -1;
+    const upperFrame = isSinglePanelFixture
+      ? this.resolveFrame(
+          upperBulkheadTexId,
+          this.curLavaFrameIdx,
+          this.curAcidFrameIdx,
+          this.curPortalFrameIdx,
+          fallbackFrame
+        )
+      : wallFrame;
+
+    const w = this.width;
+    const buf = this.buf32;
+    const depthBuf = this.depthBuffer;
+    const rowFlashFpTbl = this.rowFlashFpTable;
+    const isLE = this.textures.isLittleEndian;
+
+    let pIdx = y0 * w + colX;
+    if (fxMode === LightFxKind.EMERGENCY_RED) {
+      for (let y = y0; y <= y1; y++) {
+        const texY = (texPosFp >>> 16) & TEX_MASK;
+        texPosFp += stepFp;
+        let wl = baseWallLight + ((flashBoost * rowFlashFpTbl[y]) >> 8);
+        if (wl >= LIGHT_LEVELS) wl = LIGHT_LEVELS - 1;
+        const frames = y < fixtureSplitRow ? upperFrame.shaded : wallFrame.shaded;
+        buf[pIdx] = this.applyEmergencyRedTint(
+          frames[wl][(texY << TEX_SHIFT) + texX],
+          alarmPhase,
+          isLE
+        );
+        depthBuf[pIdx] = perpDist;
+        pIdx += w;
+      }
+    } else if (flashBoost > 0 || isSinglePanelFixture) {
+      for (let y = y0; y <= y1; y++) {
+        const texY = (texPosFp >>> 16) & TEX_MASK;
+        texPosFp += stepFp;
+        let wl = baseWallLight + ((flashBoost * rowFlashFpTbl[y]) >> 8);
+        if (wl >= LIGHT_LEVELS) wl = LIGHT_LEVELS - 1;
+        const frames = y < fixtureSplitRow ? upperFrame.shaded : wallFrame.shaded;
+        buf[pIdx] = frames[wl][(texY << TEX_SHIFT) + texX];
+        depthBuf[pIdx] = perpDist;
+        pIdx += w;
+      }
+    } else {
+      const shadedTex = wallFrame.shaded[baseWallLight];
+      for (let y = y0; y <= y1; y++) {
+        const texY = (texPosFp >>> 16) & TEX_MASK;
+        texPosFp += stepFp;
+        buf[pIdx] = shadedTex[(texY << TEX_SHIFT) + texX];
+        depthBuf[pIdx] = perpDist;
+        pIdx += w;
+      }
+    }
+  }
+
   private renderDepthSortedEntities(
     world: World,
     posX: number,
@@ -959,14 +1185,13 @@ export class Raycaster {
     dirY: number,
     planeX: number,
     planeY: number,
-    planeLen: number,
     projPlaneDist: number,
     horizon: number,
     grateCount: number,
     billboards: readonly BillboardSprite[],
     particles: readonly Particle25D[],
-    dynamicLights: readonly DynamicLight[],
-    flashlightPower: number
+    flashlightPower: number,
+    hasActiveParticles: boolean
   ): void {
     const list = this.activeDepthList;
     list.length = 0;
@@ -984,7 +1209,7 @@ export class Raycaster {
       list.push(entry);
     }
 
-    // 2. Enqueue visible 2.5D billboards (barrels, pickups, plasma/BFG projectiles)
+    // 2. Enqueue visible 2.5D billboards (barrels, pickups, enemies, projectiles)
     for (let i = 0; i < billboards.length && poolIdx < MAX_DEPTH_ITEMS; i++) {
       const b = billboards[i];
       const relX = b.x - posX;
@@ -1003,32 +1228,35 @@ export class Raycaster {
       list.push(entry);
     }
 
-    // 3. Enqueue active 2.5D particles (sparks, smoke, explosion embers, trails)
-    for (let i = 0; i < particles.length && poolIdx < MAX_DEPTH_ITEMS; i++) {
-      const pt = particles[i];
-      if (!pt.active) continue;
-      const relX = pt.x - posX;
-      const relY = pt.y - posY;
-      const ty = invDet * (-planeY * relX + planeX * relY);
-      if (ty <= 0.1 || ty > 24) continue;
+    // 3. Enqueue active 2.5D particles (skipped in O(1) when particle system is idle)
+    if (hasActiveParticles) {
+      for (let i = 0; i < particles.length && poolIdx < MAX_DEPTH_ITEMS; i++) {
+        const pt = particles[i];
+        if (!pt.active) continue;
+        const relX = pt.x - posX;
+        const relY = pt.y - posY;
+        const ty = invDet * (-planeY * relX + planeX * relY);
+        if (ty <= 0.1 || ty > 24) continue;
 
-      const tx = invDet * (dirY * relX - dirX * relY);
-      if (Math.abs(tx) > ty * 1.35) continue;
+        const tx = invDet * (dirY * relX - dirX * relY);
+        if (Math.abs(tx) > ty * 1.35) continue;
 
-      const entry = this.depthPool[poolIdx++];
-      entry.kind = DepthItemKind.PARTICLE;
-      entry.depth = ty;
-      entry.index = i;
-      entry.tx = tx;
-      list.push(entry);
+        const entry = this.depthPool[poolIdx++];
+        entry.kind = DepthItemKind.PARTICLE;
+        entry.depth = ty;
+        entry.index = i;
+        entry.tx = tx;
+        list.push(entry);
+      }
     }
 
     if (list.length === 0) return;
 
-    // Sort back-to-front (largest depth first)
-    list.sort((a, b) => b.depth - a.depth);
+    // Sort back-to-front (largest depth first) with zero closure/slice allocations
+    this.sortDepthListDescending(list);
 
     const w = this.width;
+    const halfWScreen = w * 0.5;
     const h = this.height;
     const buf = this.buf32;
     const zBuf = this.zBuffer;
@@ -1038,7 +1266,7 @@ export class Raycaster {
     const mapMaskX = map.width - 1;
     const mapMaskY = map.height - 1;
     const mapShift = map.widthShift;
-    const dynCount = dynamicLights.length;
+    const pLightCount = this.packedLightCount;
 
     for (let idx = 0; idx < list.length; idx++) {
       const item = list[idx];
@@ -1090,8 +1318,7 @@ export class Raycaster {
       if (item.kind === DepthItemKind.SPRITE) {
         const sp = billboards[item.index];
         const ty = item.depth;
-        // Note: cameraX = tx / ty because rayDir = dir + plane * cameraX
-        const screenX = Math.round((w * 0.5) * (1 + item.tx / ty));
+        const screenCenterExact = halfWScreen * (1 + item.tx / ty) - 0.5;
 
         // Square-pixel world-to-screen size using projPlaneDist
         const fullUnitPx = projPlaneDist / ty;
@@ -1106,10 +1333,10 @@ export class Raycaster {
         const drawEndY = Math.min(h - 1, Math.floor(vBotExact));
         if (drawEndY < drawStartY) continue;
 
-        const halfW = spriteSize * 0.5;
-        const hLeftExact = screenX - halfW;
+        const halfSpriteW = spriteSize * 0.5;
+        const hLeftExact = screenCenterExact - halfSpriteW;
         const drawStartX = Math.max(0, Math.floor(hLeftExact));
-        const drawEndX = Math.min(w - 1, Math.floor(screenX + halfW));
+        const drawEndX = Math.min(w - 1, Math.floor(screenCenterExact + halfSpriteW));
         if (drawEndX < drawStartX) continue;
 
         const frame = this.sprites.getFrame(sp.spriteId);
@@ -1128,7 +1355,8 @@ export class Raycaster {
                 ? this.alarmBoostLut[(cIdx >> 2) & 3]
                 : 0;
           const camX = item.tx / ty;
-          const sCone = Math.max(0, 1 - camX * camX * 1.95) * flashlightPower;
+          const sConeRaw = 1 - camX * camX * 1.95;
+          const sCone = sConeRaw > 0 ? sConeRaw * flashlightPower : 0;
           spriteFlashBoost =
             ty < FLASHLIGHT_MAX_RANGE
               ? (sCone * (1 - ty * FLASHLIGHT_INV_RANGE) * FLASHLIGHT_PEAK_BOOST) | 0
@@ -1136,7 +1364,7 @@ export class Raycaster {
           const nearAura = ty < 2.2 ? ((1 - ty * 0.45) * 5) | 0 : 0;
           const fog = (ty * FOG_DISTANCE_SCALE) | 0;
           const dyn =
-            dynCount > 0 ? this.sampleDynamicLights(sp.x, sp.y, dynamicLights, dynCount) : 0;
+            pLightCount > 0 ? this.samplePackedLightsAtPoint(sp.x, sp.y) : 0;
           baseLightLevel = ambient + fxBoost + nearAura - fog + dyn;
           if (baseLightLevel < 0) baseLightLevel = 0;
           else if (baseLightLevel >= LIGHT_LEVELS) baseLightLevel = LIGHT_LEVELS - 1;
@@ -1206,15 +1434,12 @@ export class Raycaster {
       // PARTICLE rendering (2.5D projected crisp pixel-art quads clipped against 2D depthBuffer)
       const pt = particles[item.index];
       const ty = item.depth;
-      const screenX = Math.round((w * 0.5) * (1 + item.tx / ty));
+      const screenX = Math.round(halfWScreen * (1 + item.tx / ty) - 0.5);
       const fullUnitPx = projPlaneDist / ty;
       const screenY = Math.round(horizon + (eyeZ - pt.z) * fullUnitPx);
 
-      const lifeRatio = Math.max(0.25, pt.life / pt.maxLife);
-      const pxSize = Math.max(
-        1,
-        Math.min(18, Math.round(fullUnitPx * pt.size * (pt.fullBright ? 1 : lifeRatio)))
-      );
+      const lifeRatio = pt.fullBright ? 1 : Math.max(0.25, pt.life / pt.maxLife);
+      const pxSize = Math.max(1, Math.min(18, Math.round(fullUnitPx * pt.size * lifeRatio)));
       const half = pxSize >> 1;
 
       const x0 = Math.max(0, screenX - half);
@@ -1225,8 +1450,6 @@ export class Raycaster {
 
       const color = pt.color;
       const ptDepthLimit = ty - 0.05;
-      // Avoid unused planeLen lint warning while keeping signature clean
-      void planeLen;
 
       for (let sx = x0; sx <= x1; sx++) {
         if (ptDepthLimit >= zBuf[sx]) continue;
@@ -1241,25 +1464,108 @@ export class Raycaster {
     }
   }
 
-  private sampleDynamicLights(
-    wx: number,
-    wy: number,
-    lights: readonly DynamicLight[],
-    count: number
-  ): number {
+  /**
+   * Fast Math.sqrt-free dynamic light sampling over ONLY the lights overlapping the current 1x1 grid tile.
+   */
+  private sampleCellLights(wx: number, wy: number, cellDynCount: number): number {
     let totalBoost = 0;
-    for (let i = 0; i < count; i++) {
-      const l = lights[i];
-      const dx = wx - l.x;
-      const dy = wy - l.y;
-      const r = l.radius;
+    for (let k = 0; k < cellDynCount; k++) {
+      const li = this.cellDynIdx[k];
+      const dx = wx - this.dynX[li];
+      const dy = wy - this.dynY[li];
       const dSq = dx * dx + dy * dy;
-      if (dSq < r * r) {
-        const atten = 1 - Math.sqrt(dSq) / r;
-        totalBoost += atten * l.intensity;
+      const rSq = this.dynRSq[li];
+      if (dSq < rSq) {
+        const atten = 1 - dSq * this.dynInvRSq[li];
+        totalBoost += atten * this.dynInt[li];
       }
     }
     return totalBoost | 0;
+  }
+
+  /**
+   * Point-sample against all packed dynamic lights (called once per wall column or sprite, not per pixel).
+   */
+  private samplePackedLightsAtPoint(wx: number, wy: number): number {
+    let totalBoost = 0;
+    const count = this.packedLightCount;
+    for (let li = 0; li < count; li++) {
+      const dx = wx - this.dynX[li];
+      const dy = wy - this.dynY[li];
+      const dSq = dx * dx + dy * dy;
+      const rSq = this.dynRSq[li];
+      if (dSq < rSq) {
+        const atten = 1 - dSq * this.dynInvRSq[li];
+        totalBoost += atten * this.dynInt[li];
+      }
+    }
+    return totalBoost | 0;
+  }
+
+  /**
+   * In-place zero-allocation descending sort (back-to-front) using iterative QuickSort + InsertionSort.
+   */
+  private sortDepthListDescending(arr: DepthSortEntry[]): void {
+    const n = arr.length;
+    if (n <= 1) return;
+
+    const stackLo = this.sortStackLo;
+    const stackHi = this.sortStackHi;
+    let top = 0;
+    stackLo[0] = 0;
+    stackHi[0] = n - 1;
+
+    while (top >= 0) {
+      let lo = stackLo[top];
+      let hi = stackHi[top];
+      top--;
+
+      while (hi - lo > 14) {
+        const mid = (lo + hi) >> 1;
+        const pivot = arr[mid].depth;
+        let i = lo;
+        let j = hi;
+
+        while (i <= j) {
+          while (arr[i].depth > pivot) i++;
+          while (arr[j].depth < pivot) j--;
+          if (i <= j) {
+            const tmp = arr[i];
+            arr[i] = arr[j];
+            arr[j] = tmp;
+            i++;
+            j--;
+          }
+        }
+
+        if (j - lo < hi - i) {
+          if (i < hi) {
+            top++;
+            stackLo[top] = i;
+            stackHi[top] = hi;
+          }
+          hi = j;
+        } else {
+          if (lo < j) {
+            top++;
+            stackLo[top] = lo;
+            stackHi[top] = j;
+          }
+          lo = i;
+        }
+      }
+
+      for (let i = lo + 1; i <= hi; i++) {
+        const item = arr[i];
+        const d = item.depth;
+        let j = i - 1;
+        while (j >= lo && arr[j].depth < d) {
+          arr[j + 1] = arr[j];
+          j--;
+        }
+        arr[j + 1] = item;
+      }
+    }
   }
 
   private applyEmergencyRedTint(col: number, phaseIdx: number, isLE: boolean): number {

@@ -76,6 +76,13 @@ export function buildSettingsViewElement(opts: SettingsViewOptions): HTMLDivElem
     </div>
 
     <div class="pb-sv-toggle-row">
+      <span>MOSTRAR CONTADOR DE FPS</span>
+      <button type="button" id="pb-sv-fps" class="pb-sv-crt-btn pb-ui-btn ${s.showFps ? 'pb-on' : ''}">
+        ${s.showFps ? 'ACTIVADO' : 'OCULTO'}
+      </button>
+    </div>
+
+    <div class="pb-sv-toggle-row">
       <span>FILTRO RETRO CRT / SCANLINES</span>
       <button type="button" id="pb-sv-crt" class="pb-sv-crt-btn pb-ui-btn ${s.crtFilter ? 'pb-on' : ''}">
         ${s.crtFilter ? 'ACTIVADO' : 'DESACTIVADO'}
@@ -97,6 +104,7 @@ export function buildSettingsViewElement(opts: SettingsViewOptions): HTMLDivElem
   const tcsInput = wrap.querySelector('#pb-sv-tcs') as HTMLInputElement;
   const tcsVal = wrap.querySelector('#pb-sv-tcs-val') as HTMLElement;
   const invYBtn = wrap.querySelector('#pb-sv-invy') as HTMLButtonElement;
+  const fpsBtn = wrap.querySelector('#pb-sv-fps') as HTMLButtonElement;
   const crtBtn = wrap.querySelector('#pb-sv-crt') as HTMLButtonElement;
   const closeBtn = wrap.querySelector('#pb-sv-close') as HTMLButtonElement;
 
@@ -159,7 +167,16 @@ export function buildSettingsViewElement(opts: SettingsViewOptions): HTMLDivElem
     opts.sound.playUiClick();
   };
 
+  const toggleFps = (): void => {
+    const next = !opts.input.getSettings().showFps;
+    opts.input.updateSettings({ showFps: next });
+    fpsBtn.classList.toggle('pb-on', next);
+    fpsBtn.textContent = next ? 'ACTIVADO' : 'OCULTO';
+    opts.sound.playUiClick();
+  };
+
   bindTapOrClick(invYBtn, toggleInvertY);
+  bindTapOrClick(fpsBtn, toggleFps);
   bindTapOrClick(crtBtn, toggleCrt);
   bindTapOrClick(closeBtn, () => {
     opts.sound.playUiClick();

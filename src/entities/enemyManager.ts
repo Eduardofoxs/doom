@@ -2,9 +2,7 @@ import { ProceduralSoundEngine } from '../audio/soundEngine';
 import { MAX_STEP_HEIGHT, World } from '../engine/world';
 import {
   BarrelEntity,
-  BillboardSprite,
   DifficultyProfile,
-  DynamicLight,
   EnemyAnimOffset,
   EnemyArchetype,
   EnemyArchetypeSpec,
@@ -76,6 +74,10 @@ export class EnemyManager {
   private listenerX = 0;
   private listenerY = 0;
   private listenerZ = 0;
+  private readonly horrorProximityOut: { nearestHeavyDist: number; bossDist: number | null } = {
+    nearestHeavyDist: 999,
+    bossDist: null
+  };
 
   constructor(spawns: readonly MapEnemySpawn[], map?: LevelMap) {
     this.reset(spawns, map);
@@ -218,7 +220,9 @@ export class EnemyManager {
         if (e.isBoss) bossDist = d;
       }
     }
-    return { nearestHeavyDist, bossDist };
+    this.horrorProximityOut.nearestHeavyDist = nearestHeavyDist;
+    this.horrorProximityOut.bossDist = bossDist;
+    return this.horrorProximityOut;
   }
 
   /** Wakes up IDLE enemies within hearing distance when player shoots or a barrel explodes */
@@ -700,8 +704,16 @@ export class EnemyManager {
   }
 
   appendRenderEntities(
-    outBillboards: BillboardSprite[],
-    outLights: DynamicLight[]
+    emitBillboard: (
+      x: number,
+      y: number,
+      zOffset: number,
+      scale: number,
+      spriteId: SpriteId,
+      fullBright: boolean,
+      tintMode: 'none' | 'white' | 'red'
+    ) => void,
+    emitLight: (x: number, y: number, radius: number, intensity: number) => void
   ): void {
     for (let i = 0; i < this.enemies.length; i++) {
       const e = this.enemies[i];
@@ -721,12 +733,12 @@ export class EnemyManager {
         case 'ATTACK':
           if (!e.attackDidFire) {
             anim = EnemyAnimOffset.ATK_WINDUP;
-            outLights.push({
-              x: e.x,
-              y: e.y,
-              radius: e.isBoss ? 8.5 : e.archetype === 'hellknight' ? 4.8 : 3.4,
-              intensity: e.isBoss ? 14 : 7
-            });
+            emitLight(
+              e.x,
+              e.y,
+              e.isBoss ? 8.5 : e.archetype === 'hellknight' ? 4.8 : 3.4,
+              e.isBoss ? 14 : 7
+            );
           } else {
             anim = EnemyAnimOffset.ATK_FIRE;
             fullBright = e.archetype !== 'demon';
@@ -759,29 +771,29 @@ export class EnemyManager {
         const toCamY = this.listenerY - e.y;
         const camD = Math.hypot(toCamX, toCamY) || 1;
         // Nudge pool 0.025 units behind corpse relative to viewer so corpse always sorts in front
-        outBillboards.push({
-          x: e.x - (toCamX / camD) * 0.025,
-          y: e.y - (toCamY / camD) * 0.025,
-          zOffset: e.floorZ,
-          scale: poolGrow * (e.isBoss ? 1.55 : e.gibbed ? 1.08 : 0.88),
-          spriteId: SpriteId.GORE_BLOOD_POOL,
-          fullBright: false,
-          tintMode: 'none'
-        });
+        emitBillboard(
+          e.x - (toCamX / camD) * 0.025,
+          e.y - (toCamY / camD) * 0.025,
+          e.floorZ,
+          poolGrow * (e.isBoss ? 1.55 : e.gibbed ? 1.08 : 0.88),
+          SpriteId.GORE_BLOOD_POOL,
+          false,
+          'none'
+        );
       }
 
       const useGibSprite = e.aiState === 'DEAD' && e.gibbed && !e.isBoss && e.stateTimer >= 0.08;
-      outBillboards.push({
-        x: e.x,
-        y: e.y,
-        zOffset: useGibSprite ? e.floorZ : e.zOffset,
-        scale: useGibSprite ? spec.scale * 0.88 : spec.scale,
-        spriteId: useGibSprite
+      emitBillboard(
+        e.x,
+        e.y,
+        useGibSprite ? e.floorZ : e.zOffset,
+        useGibSprite ? spec.scale * 0.88 : spec.scale,
+        useGibSprite
           ? SpriteId.GORE_GIB_PILE
           : getEnemySpriteId(e.archetype, anim),
         fullBright,
         tintMode
-      });
+      );
     }
   }
 

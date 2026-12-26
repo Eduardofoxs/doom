@@ -86,6 +86,33 @@ export class CombatManager {
 
   private readonly frameBillboards: BillboardSprite[] = [];
   private readonly frameLights: DynamicLight[] = [];
+  private readonly billboardPool: BillboardSprite[] = [];
+  private readonly lightPool: DynamicLight[] = [];
+  private billboardCursor = 0;
+  private lightCursor = 0;
+
+  private readonly worldRayOut: {
+    hit: boolean;
+    surface: 'wall' | 'floor' | 'ceiling' | 'none';
+    dist: number;
+    x: number;
+    y: number;
+    z: number;
+    normX: number;
+    normY: number;
+  } = {
+    hit: false,
+    surface: 'none',
+    dist: 0,
+    x: 0,
+    y: 0,
+    z: 0,
+    normX: 0,
+    normY: 0
+  };
+  private flatHitSurface: 'floor' | 'ceiling' = 'floor';
+  private flatHitDist = 0;
+  private flatHitZ = 0;
 
   private nextProjId = 1;
   private nextPickupId = 1;
@@ -1295,6 +1322,80 @@ export class CombatManager {
     }
   }
 
+  private checkSectorFlatsInline(
+    startZ: number,
+    slopeZ: number,
+    d0: number,
+    d1: number,
+    secFloorH: number,
+    secCeilH: number,
+    secIsSky: boolean
+  ): boolean {
+    const minD = d0 > 0.03 ? d0 : 0.03;
+    let found = false;
+    let bestDist = 1e30;
+    let bestSurface: 'floor' | 'ceiling' = 'floor';
+    let bestZ = 0;
+
+    if (slopeZ < -1e-5) {
+      const dFloor = (secFloorH - startZ) / slopeZ;
+      if (dFloor >= minD && dFloor <= d1) {
+        found = true;
+        bestDist = dFloor;
+        bestSurface = 'floor';
+        bestZ = secFloorH + 0.03;
+      }
+    }
+
+    if (slopeZ > 1e-5 && !secIsSky) {
+      const dCeil = (secCeilH - startZ) / slopeZ;
+      if (dCeil >= minD && dCeil <= d1 && (!found || dCeil < bestDist)) {
+        found = true;
+        bestDist = dCeil;
+        bestSurface = 'ceiling';
+        bestZ = secCeilH - 0.03;
+      }
+    }
+
+    if (found) {
+      this.flatHitSurface = bestSurface;
+      this.flatHitDist = bestDist;
+      this.flatHitZ = bestZ;
+    }
+    return found;
+  }
+
+  private writeWorldRayOut(
+    hit: boolean,
+    surface: 'wall' | 'floor' | 'ceiling' | 'none',
+    dist: number,
+    x: number,
+    y: number,
+    z: number,
+    normX: number,
+    normY: number
+  ): {
+    hit: boolean;
+    surface: 'wall' | 'floor' | 'ceiling' | 'none';
+    dist: number;
+    x: number;
+    y: number;
+    z: number;
+    normX: number;
+    normY: number;
+  } {
+    const out = this.worldRayOut;
+    out.hit = hit;
+    out.surface = surface;
+    out.dist = dist;
+    out.x = x;
+    out.y = y;
+    out.z = z;
+    out.normX = normX;
+    out.normY = normY;
+    return out;
+  }
+
   /**
    * Unified 3D Multi-Height DDA Raycast:
    * Accurately intersects solid walls, recessed sliding doors, secret walls, step risers,
@@ -1340,33 +1441,6 @@ export class CombatManager {
     let currIsSky = map.ceilGrid[currIdx] === TextureId.NONE;
     let currDist = 0;
 
-    const checkSectorFlats = (
-      d0: number,
-      d1: number,
-      secFloorH: number,
-      secCeilH: number,
-      secIsSky: boolean
-    ): { surface: 'floor' | 'ceiling'; dist: number; z: number } | null => {
-      let bestFlat: { surface: 'floor' | 'ceiling'; dist: number; z: number } | null = null;
-      const minD = Math.max(0.03, d0);
-
-      if (slopeZ < -1e-5) {
-        const dFloor = (secFloorH - startZ) / slopeZ;
-        if (dFloor >= minD && dFloor <= d1) {
-          bestFlat = { surface: 'floor', dist: dFloor, z: secFloorH + 0.03 };
-        }
-      }
-
-      if (slopeZ > 1e-5 && !secIsSky) {
-        const dCeil = (secCeilH - startZ) / slopeZ;
-        if (dCeil >= minD && dCeil <= d1 && (!bestFlat || dCeil < bestFlat.dist)) {
-          bestFlat = { surface: 'ceiling', dist: dCeil, z: secCeilH - 0.03 };
-        }
-      }
-
-      return bestFlat;
-    };
-
     for (let step = 0; step < 64; step++) {
       let side = 0;
       if (sideDistX < sideDistY) {
@@ -1383,31 +1457,41 @@ export class CombatManager {
       const segEnd = nextDist < maxDist ? nextDist : maxDist;
 
       // 1. Check floor / indoor ceiling intersection while traversing `currIdx`
-      const flatHit = checkSectorFlats(currDist, segEnd, currFloorH, currCeilH, currIsSky);
-      if (flatHit) {
-        return {
-          hit: true,
-          surface: flatHit.surface,
-          dist: flatHit.dist,
-          x: posX + rayDirX * flatHit.dist,
-          y: posY + rayDirY * flatHit.dist,
-          z: flatHit.z,
-          normX: 0,
-          normY: 0
-        };
+      if (
+        this.checkSectorFlatsInline(
+          startZ,
+          slopeZ,
+          currDist,
+          segEnd,
+          currFloorH,
+          currCeilH,
+          currIsSky
+        )
+      ) {
+        const fd = this.flatHitDist;
+        return this.writeWorldRayOut(
+          true,
+          this.flatHitSurface,
+          fd,
+          posX + rayDirX * fd,
+          posY + rayDirY * fd,
+          this.flatHitZ,
+          0,
+          0
+        );
       }
 
       if (nextDist > maxDist) {
-        return {
-          hit: false,
-          surface: 'none',
-          dist: maxDist,
-          x: posX + rayDirX * maxDist,
-          y: posY + rayDirY * maxDist,
-          z: startZ + slopeZ * maxDist,
-          normX: 0,
-          normY: 0
-        };
+        return this.writeWorldRayOut(
+          false,
+          'none',
+          maxDist,
+          posX + rayDirX * maxDist,
+          posY + rayDirY * maxDist,
+          startZ + slopeZ * maxDist,
+          0,
+          0
+        );
       }
 
       const normX = side === 0 ? -stepX : 0;
@@ -1415,16 +1499,16 @@ export class CombatManager {
       const zAtBoundary = startZ + slopeZ * nextDist;
 
       if (mapX < 0 || mapX >= map.width || mapY < 0 || mapY >= map.height) {
-        return {
-          hit: true,
-          surface: 'wall',
-          dist: nextDist,
-          x: posX + rayDirX * nextDist,
-          y: posY + rayDirY * nextDist,
-          z: zAtBoundary,
+        return this.writeWorldRayOut(
+          true,
+          'wall',
+          nextDist,
+          posX + rayDirX * nextDist,
+          posY + rayDirY * nextDist,
+          zAtBoundary,
           normX,
           normY
-        };
+        );
       }
 
       const nextIdx = (mapY << map.widthShift) + mapX;
@@ -1435,16 +1519,16 @@ export class CombatManager {
 
       // 2. Opaque solid wall hit
       if (!isPortal) {
-        return {
-          hit: true,
-          surface: 'wall',
-          dist: nextDist,
-          x: posX + rayDirX * nextDist,
-          y: posY + rayDirY * nextDist,
-          z: zAtBoundary,
+        return this.writeWorldRayOut(
+          true,
+          'wall',
+          nextDist,
+          posX + rayDirX * nextDist,
+          posY + rayDirY * nextDist,
+          zAtBoundary,
           normX,
           normY
-        };
+        );
       }
 
       const nextFloorH = map.floorHeightGrid[nextIdx];
@@ -1454,16 +1538,16 @@ export class CombatManager {
 
       // 3. Step riser / cliff lower-wall hit or ceiling lintel upper-wall hit
       if (zAtBoundary < nextFloorH || (!bothSky && !nextIsSky && zAtBoundary > nextCeilH)) {
-        return {
-          hit: true,
-          surface: 'wall',
-          dist: nextDist,
-          x: posX + rayDirX * nextDist,
-          y: posY + rayDirY * nextDist,
-          z: zAtBoundary,
+        return this.writeWorldRayOut(
+          true,
+          'wall',
+          nextDist,
+          posX + rayDirX * nextDist,
+          posY + rayDirY * nextDist,
+          zAtBoundary,
           normX,
           normY
-        };
+        );
       }
 
       // 4. Sliding blast/keycard door or secret wall inside `nextIdx`
@@ -1473,40 +1557,44 @@ export class CombatManager {
         if (door.kind === 'secret') {
           const hitCoord = side === 0 ? posY + rayDirY * nextDist : posX + rayDirX * nextDist;
           if (hitCoord - Math.floor(hitCoord) >= openOffset) {
-            return {
-              hit: true,
-              surface: 'wall',
-              dist: nextDist,
-              x: posX + rayDirX * nextDist,
-              y: posY + rayDirY * nextDist,
-              z: zAtBoundary,
+            return this.writeWorldRayOut(
+              true,
+              'wall',
+              nextDist,
+              posX + rayDirX * nextDist,
+              posY + rayDirY * nextDist,
+              zAtBoundary,
               normX,
               normY
-            };
+            );
           }
         } else {
           const doorDist =
             side === 0 ? sideDistX - deltaDistX * 0.5 : sideDistY - deltaDistY * 0.5;
           const doorSegEnd = doorDist < maxDist ? doorDist : maxDist;
 
-          const doorFlatHit = checkSectorFlats(
-            nextDist,
-            doorSegEnd,
-            nextFloorH,
-            nextCeilH,
-            nextIsSky
-          );
-          if (doorFlatHit) {
-            return {
-              hit: true,
-              surface: doorFlatHit.surface,
-              dist: doorFlatHit.dist,
-              x: posX + rayDirX * doorFlatHit.dist,
-              y: posY + rayDirY * doorFlatHit.dist,
-              z: doorFlatHit.z,
-              normX: 0,
-              normY: 0
-            };
+          if (
+            this.checkSectorFlatsInline(
+              startZ,
+              slopeZ,
+              nextDist,
+              doorSegEnd,
+              nextFloorH,
+              nextCeilH,
+              nextIsSky
+            )
+          ) {
+            const fd = this.flatHitDist;
+            return this.writeWorldRayOut(
+              true,
+              this.flatHitSurface,
+              fd,
+              posX + rayDirX * fd,
+              posY + rayDirY * fd,
+              this.flatHitZ,
+              0,
+              0
+            );
           }
 
           if (doorDist <= maxDist) {
@@ -1517,28 +1605,28 @@ export class CombatManager {
               hitCoord < cellStart + 1 &&
               hitCoord - cellStart >= openOffset
             ) {
-              return {
-                hit: true,
-                surface: 'wall',
-                dist: doorDist,
-                x: posX + rayDirX * doorDist,
-                y: posY + rayDirY * doorDist,
-                z: startZ + slopeZ * doorDist,
+              return this.writeWorldRayOut(
+                true,
+                'wall',
+                doorDist,
+                posX + rayDirX * doorDist,
+                posY + rayDirY * doorDist,
+                startZ + slopeZ * doorDist,
                 normX,
                 normY
-              };
+              );
             }
           } else {
-            return {
-              hit: false,
-              surface: 'none',
-              dist: maxDist,
-              x: posX + rayDirX * maxDist,
-              y: posY + rayDirY * maxDist,
-              z: startZ + slopeZ * maxDist,
-              normX: 0,
-              normY: 0
-            };
+            return this.writeWorldRayOut(
+              false,
+              'none',
+              maxDist,
+              posX + rayDirX * maxDist,
+              posY + rayDirY * maxDist,
+              startZ + slopeZ * maxDist,
+              0,
+              0
+            );
           }
         }
       }
@@ -1551,16 +1639,16 @@ export class CombatManager {
       currDist = nextDist;
     }
 
-    return {
-      hit: false,
-      surface: 'none',
-      dist: maxDist,
-      x: posX + rayDirX * maxDist,
-      y: posY + rayDirY * maxDist,
-      z: startZ + slopeZ * maxDist,
-      normX: 0,
-      normY: 0
-    };
+    return this.writeWorldRayOut(
+      false,
+      'none',
+      maxDist,
+      posX + rayDirX * maxDist,
+      posY + rayDirY * maxDist,
+      startZ + slopeZ * maxDist,
+      0,
+      0
+    );
   }
 
   private updateProjectiles(
@@ -2274,9 +2362,57 @@ export class CombatManager {
     }
   }
 
+  private readonly emitBillboard = (
+    x: number,
+    y: number,
+    zOffset: number,
+    scale: number,
+    spriteId: SpriteId,
+    fullBright: boolean,
+    tintMode: 'none' | 'white' | 'red'
+  ): void => {
+    const idx = this.billboardCursor++;
+    let slot = this.billboardPool[idx];
+    if (!slot) {
+      slot = { x, y, zOffset, scale, spriteId, fullBright, tintMode };
+      this.billboardPool[idx] = slot;
+    } else {
+      slot.x = x;
+      slot.y = y;
+      slot.zOffset = zOffset;
+      slot.scale = scale;
+      slot.spriteId = spriteId;
+      slot.fullBright = fullBright;
+      slot.tintMode = tintMode;
+    }
+    this.frameBillboards.push(slot);
+  };
+
+  private readonly emitLight = (
+    x: number,
+    y: number,
+    radius: number,
+    intensity: number
+  ): void => {
+    const idx = this.lightCursor++;
+    let slot = this.lightPool[idx];
+    if (!slot) {
+      slot = { x, y, radius, intensity };
+      this.lightPool[idx] = slot;
+    } else {
+      slot.x = x;
+      slot.y = y;
+      slot.radius = radius;
+      slot.intensity = intensity;
+    }
+    this.frameLights.push(slot);
+  };
+
   private rebuildRenderQueues(elapsedSeconds: number, includeEnemies = true): void {
     this.frameBillboards.length = 0;
     this.frameLights.length = 0;
+    this.billboardCursor = 0;
+    this.lightCursor = 0;
 
     // 0. Horror Storytelling Props (Fallen Marine comrades, sparking cracked visors, scattered gear & blood)
     for (let i = 0; i < this.mapProps.length; i++) {
@@ -2299,12 +2435,7 @@ export class CombatManager {
             : SpriteId.MARINE_CORPSE_FALLEN_1;
           scale = 0.84;
           if (visorSparkOn) {
-            this.frameLights.push({
-              x: mp.x,
-              y: mp.y,
-              radius: 2.3,
-              intensity: 4.5
-            });
+            this.emitLight(mp.x, mp.y, 2.3, 4.5);
           }
           break;
         }
@@ -2322,15 +2453,7 @@ export class CombatManager {
           break;
       }
 
-      this.frameBillboards.push({
-        x: mp.x,
-        y: mp.y,
-        zOffset: mp.z,
-        scale,
-        spriteId,
-        fullBright: false,
-        tintMode: 'none'
-      });
+      this.emitBillboard(mp.x, mp.y, mp.z, scale, spriteId, false, 'none');
     }
 
     for (let i = 0; i < this.pickups.length; i++) {
@@ -2338,15 +2461,15 @@ export class CombatManager {
       if (p.collected) continue;
       const isSpecial = p.kind.startsWith('weapon_') || p.kind.startsWith('key_');
       const bob = Math.sin(elapsedSeconds * 3.4 + p.bobSeed) * 0.045 + 0.055;
-      this.frameBillboards.push({
-        x: p.x,
-        y: p.y,
-        zOffset: p.baseZ + bob,
-        scale: p.kind.startsWith('weapon_') ? 0.72 : 0.58,
-        spriteId: p.spriteId,
-        fullBright: isSpecial,
-        tintMode: 'none'
-      });
+      this.emitBillboard(
+        p.x,
+        p.y,
+        p.baseZ + bob,
+        p.kind.startsWith('weapon_') ? 0.72 : 0.58,
+        p.spriteId,
+        isSpecial,
+        'none'
+      );
     }
 
     const idleBarrelSprite =
@@ -2361,30 +2484,30 @@ export class CombatManager {
       if (b.status === 'exploding') {
         const stage = Math.min(3, Math.floor((b.timer / 0.44) * 4));
         const expSprite = (SpriteId.BARREL_EXP_0 + stage) as SpriteId;
-        this.frameBillboards.push({
-          x: b.x,
-          y: b.y,
-          zOffset: b.z + 0.02,
-          scale: 1.05 + stage * 0.14,
-          spriteId: expSprite,
-          fullBright: true,
-          tintMode: 'none'
-        });
+        this.emitBillboard(
+          b.x,
+          b.y,
+          b.z + 0.02,
+          1.05 + stage * 0.14,
+          expSprite,
+          true,
+          'none'
+        );
       } else {
-        this.frameBillboards.push({
-          x: b.x,
-          y: b.y,
-          zOffset: b.z,
-          scale: 0.78,
-          spriteId: idleBarrelSprite,
-          fullBright: false,
-          tintMode: b.hitFlashTimer > 0 || b.status === 'detonating' ? 'white' : 'none'
-        });
+        this.emitBillboard(
+          b.x,
+          b.y,
+          b.z,
+          0.78,
+          idleBarrelSprite,
+          false,
+          b.hitFlashTimer > 0 || b.status === 'detonating' ? 'white' : 'none'
+        );
       }
     }
 
     if (includeEnemies) {
-      this.enemies.appendRenderEntities(this.frameBillboards, this.frameLights);
+      this.enemies.appendRenderEntities(this.emitBillboard, this.emitLight);
     }
 
     for (let i = 0; i < this.projectiles.length; i++) {
@@ -2432,33 +2555,22 @@ export class CombatManager {
       }
 
       const projFloorZ = this.sampleMapFloorZ(pr.x, pr.y);
-      this.frameBillboards.push({
-        x: pr.x,
-        y: pr.y,
-        zOffset: Math.max(projFloorZ - scale * 0.35, pr.z - scale * 0.5),
+      this.emitBillboard(
+        pr.x,
+        pr.y,
+        Math.max(projFloorZ - scale * 0.35, pr.z - scale * 0.5),
         scale,
         spriteId,
-        fullBright: true,
-        tintMode: 'none'
-      });
-
-      this.frameLights.push({
-        x: pr.x,
-        y: pr.y,
-        radius: lightRad,
-        intensity: lightInt
-      });
+        true,
+        'none'
+      );
+      this.emitLight(pr.x, pr.y, lightRad, lightInt);
     }
 
     for (let i = 0; i < this.transientLights.length; i++) {
       const l = this.transientLights[i];
       const fade = Math.max(0, l.life / l.maxLife);
-      this.frameLights.push({
-        x: l.x,
-        y: l.y,
-        radius: l.radius,
-        intensity: l.intensity * fade
-      });
+      this.emitLight(l.x, l.y, l.radius, l.intensity * fade);
     }
   }
 

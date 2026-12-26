@@ -188,6 +188,38 @@ export class TouchControlsOverlay {
     this.joyBase.style.bottom = '';
     this.joyStick.style.transform = 'translate(-50%, -50%)';
     this.fireBtn.classList.remove('pb-pressed');
+    this.useBtn.classList.remove('pb-pressed');
+    this.prevWeaponBtn.classList.remove('pb-pressed');
+    this.nextWeaponBtn.classList.remove('pb-pressed');
+    this.sprintBtn.classList.remove('pb-pressed');
+  }
+
+  /** Selects the touch from changedTouches/targetTouches that started inside `zone` and isn't already bound */
+  private pickZoneTouch(e: TouchEvent, zone: HTMLElement): Touch | null {
+    for (let i = 0; i < e.changedTouches.length; i++) {
+      const t = e.changedTouches[i];
+      if (
+        t.identifier === this.joyTouchId ||
+        t.identifier === this.lookTouchId ||
+        t.identifier === this.fireTouchId
+      ) {
+        continue;
+      }
+      if (t.target instanceof Node && zone.contains(t.target)) {
+        return t;
+      }
+    }
+    for (let i = 0; i < e.targetTouches.length; i++) {
+      const t = e.targetTouches[i];
+      if (
+        t.identifier !== this.joyTouchId &&
+        t.identifier !== this.lookTouchId &&
+        t.identifier !== this.fireTouchId
+      ) {
+        return t;
+      }
+    }
+    return null;
   }
 
   private bindEvents(): void {
@@ -204,6 +236,12 @@ export class TouchControlsOverlay {
     );
 
     this.root.addEventListener('contextmenu', (e) => e.preventDefault());
+    window.addEventListener('blur', () => this.resetAllTouches());
+    document.addEventListener('visibilitychange', () => {
+      if (document.visibilityState !== 'visible') {
+        this.resetAllTouches();
+      }
+    });
 
     // 1. Virtual Joystick handlers
     this.joyZone.addEventListener(
@@ -211,7 +249,7 @@ export class TouchControlsOverlay {
       (e) => {
         if (e.cancelable) e.preventDefault();
         if (this.joyTouchId !== null) return;
-        const t = e.changedTouches[0];
+        const t = this.pickZoneTouch(e, this.joyZone);
         if (!t) return;
 
         this.joyTouchId = t.identifier;
@@ -275,7 +313,7 @@ export class TouchControlsOverlay {
       (e) => {
         if (e.cancelable) e.preventDefault();
         if (this.lookTouchId !== null) return;
-        const t = e.changedTouches[0];
+        const t = this.pickZoneTouch(e, this.lookZone);
         if (!t) return;
         this.lookTouchId = t.identifier;
         this.lastLookX = t.clientX;
@@ -324,7 +362,8 @@ export class TouchControlsOverlay {
       (e) => {
         if (e.cancelable) e.preventDefault();
         e.stopPropagation();
-        const t = e.changedTouches[0];
+        if (this.fireTouchId !== null) return;
+        const t = this.pickZoneTouch(e, this.fireBtn);
         if (!t) return;
         this.fireTouchId = t.identifier;
         this.lastFireLookX = t.clientX;
@@ -644,6 +683,64 @@ export class TouchControlsOverlay {
           bottom: 82px;
           width: 40px;
           height: 40px;
+        }
+      }
+
+      /* Compact Horizontal Phone Viewport: prevents overlap with Top Bar, Mateo Radio & Bottom Status Bar */
+      @media (max-height: 460px) and (orientation: landscape) {
+        .pb-joy-zone,
+        .pb-look-zone {
+          top: 40px;
+        }
+        .pb-joy-base {
+          left: calc(env(safe-area-inset-left, 0px) + 64px);
+          bottom: calc(env(safe-area-inset-bottom, 0px) + 64px);
+          width: 96px;
+          height: 96px;
+        }
+        .pb-joy-stick {
+          width: 40px;
+          height: 40px;
+        }
+        .pb-btn-cluster {
+          right: calc(env(safe-area-inset-right, 0px) + 12px);
+          bottom: calc(env(safe-area-inset-bottom, 0px) + 10px);
+          width: 178px;
+          height: 150px;
+        }
+        .pb-btn-fire {
+          right: 4px;
+          bottom: 6px;
+          width: 74px;
+          height: 74px;
+        }
+        .pb-btn-fire .pb-btn-icon {
+          font-size: 21px;
+        }
+        .pb-btn-use {
+          right: 88px;
+          bottom: 14px;
+          width: 48px;
+          height: 48px;
+        }
+        .pb-btn-wpn {
+          width: 42px;
+          height: 42px;
+        }
+        .pb-btn-wpn-prev {
+          right: 52px;
+          bottom: 90px;
+        }
+        .pb-btn-wpn-next {
+          right: 4px;
+          bottom: 90px;
+        }
+        .pb-btn-run {
+          right: 102px;
+          bottom: 74px;
+          width: 38px;
+          height: 38px;
+          font-size: 8.5px;
         }
       }
     `;

@@ -1,0 +1,35 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" shape-rendering="crispEdges">
+  <defs>
+    <radialGradient id="bg" cx="50%" cy="48%" r="60%">
+      <stop offset="0%" stop-color="#280910" />
+      <stop offset="58%" stop-color="#120812" />
+      <stop offset="100%" stop-color="#09070b" />
+    </radialGradient>
+  </defs>
+  <rect width="512" height="512" fill="url(#bg)" />
+  <!-- UAC Outer Tactical Frame -->
+  <rect x="24" y="24" width="464" height="464" fill="none" stroke="#3c1620" stroke-width="8" />
+  <path d="M24 88 V24 H88 M424 24 H488 V88 M488 424 V488 H424 M88 488 H24 V424" fill="none" stroke="#f0b254" stroke-width="12" />
+  <!-- Crimson Dimensional Breach Ring -->
+  <circle cx="256" cy="244" r="164" fill="none" stroke="#7a111a" stroke-width="18" />
+  <circle cx="256" cy="244" r="148" fill="none" stroke="#ff382e" stroke-width="8" />
+  <!-- Tactical UAC Marine Helmet Silhouette (Pixel-Art Grid) -->
+  <polygon points="156,144 356,144 392,196 392,324 340,384 172,384 120,324 120,196" fill="#1e232c" stroke="#4d5668" stroke-width="10" />
+  <rect x="176" y="132" width="160" height="28" fill="#37404f" />
+  <rect x="228" y="124" width="56" height="20" fill="#f0b254" />
+  <!-- Glowing Cracked Visor -->
+  <polygon points="152,208 360,208 344,284 284,296 228,296 168,284" fill="#071e1a" stroke="#4ef2c2" stroke-width="8" />
+  <polygon points="166,220 346,220 332,272 280,282 232,282 180,272" fill="#29d89e" />
+  <polygon points="178,226 264,226 248,246 184,246" fill="#b8fff0" />
+  <!-- Crimson Breach Crack Across Visor -->
+  <path d="M294 204 L274 248 L302 262 L268 308" fill="none" stroke="#ff2a2a" stroke-width="10" />
+  <!-- Respirator Chin Guard -->
+  <rect x="196" y="314" width="120" height="54" fill="#12161d" stroke="#5c667a" stroke-width="8" />
+  <rect x="214" y="326" width="16" height="30" fill="#f0b254" />
+  <rect x="248" y="326" width="16" height="30" fill="#f0b254" />
+  <rect x="282" y="326" width="16" height="30" fill="#f0b254" />
+  <!-- Arterial Blood Splatter Accent -->
+  <rect x="332" y="296" width="24" height="24" fill="#c9151e" />
+  <rect x="348" y="320" width="16" height="36" fill="#9e0d14" />
+  <rect x="316" y="316" width="14" height="22" fill="#ff3b30" />
+</svg>

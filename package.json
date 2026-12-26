@@ -1,8 +1,8 @@
 {
   "name": "phobos-breach",
   "private": true,
-  "version": "0.1.0",
-  "description": "PHOBOS BREACH - Retro 2.5D DOOM-inspired Raycasting FPS Engine (PC & Mobile)",
+  "version": "1.0.0",
+  "description": "PHOBOS BREACH - Retro 2.5D DOOM-inspired Sci-Fi Horror Raycasting FPS (PC, Mobile & Offline PWA)",
   "type": "module",
   "scripts": {
     "dev": "vite --host",

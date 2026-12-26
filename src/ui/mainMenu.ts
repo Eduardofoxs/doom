@@ -12,6 +12,11 @@ import { InputManager } from '../input/inputManager';
 import { DifficultyLevel } from '../types';
 import { CrtOverlay } from './crtOverlay';
 import {
+  isFullscreenActive,
+  onFullscreenChange,
+  toggleFullscreen
+} from './fullscreen';
+import {
   DIFFICULTY_ORDER,
   DIFFICULTY_PROFILES,
   SavedCampaignState,
@@ -74,6 +79,7 @@ export class MainMenu {
   private rafId = 0;
   private lastTs = 0;
   private animSec = 0;
+  private fullscreenBtnEl: HTMLButtonElement | null = null;
 
   constructor(
     container: HTMLElement,
@@ -107,6 +113,9 @@ export class MainMenu {
     this.initBackdropParticles();
     window.addEventListener('resize', () => {
       if (this.visible) this.resizeBackdrop();
+    });
+    onFullscreenChange(() => {
+      this.syncFullscreenButtonLabel();
     });
 
     // Allow [Enter / Space] to deploy immediately when on the Narrative Briefing screen,
@@ -242,7 +251,7 @@ export class MainMenu {
       <div class="pb-mm-brand">
         <div class="pb-mm-kicker">UAC ORBITAL DEFENSE // ESTACIÓN STICKNEY</div>
         <h1 class="pb-mm-logo">PHOBOS <span>BREACH</span></h1>
-        <div class="pb-mm-ver">2.5D TACTICAL RAYCASTING ENGINE • CAMPAÑA COMPLETA</div>
+        <div class="pb-mm-ver">v1.0.0 • 2.5D TACTICAL RAYCASTING ENGINE • MUNDO 1 COMPLETO</div>
       </div>
 
       <div class="pb-mm-panel pb-modal-card">
@@ -260,6 +269,8 @@ export class MainMenu {
           <button type="button" id="pb-mm-scores" class="pb-mm-btn pb-mm-sec pb-ui-btn">🏆 PUNTUACIONES</button>
           <button type="button" id="pb-mm-controls" class="pb-mm-btn pb-mm-sec pb-ui-btn">🎮 CONTROLES / CRÉDITOS</button>
         </div>
+
+        <button type="button" id="pb-mm-fullscreen" class="pb-mm-btn pb-mm-fs pb-ui-btn"></button>
       </div>
     `;
 
@@ -356,7 +367,29 @@ export class MainMenu {
       this.renderView('controls');
     });
 
+    const fsBtn = wrap.querySelector('#pb-mm-fullscreen') as HTMLButtonElement;
+    this.fullscreenBtnEl = fsBtn;
+    this.syncFullscreenButtonLabel();
+    this.bindBtn(fsBtn, () => {
+      this.sound.playUiClick();
+      void toggleFullscreen(this.root.parentElement ?? document.documentElement).then((res) => {
+        this.syncFullscreenButtonLabel();
+        if (!res.supported && this.fullscreenBtnEl) {
+          this.fullscreenBtnEl.textContent = '⛶ INSTALA LA APP PARA PANTALLA COMPLETA';
+        }
+      });
+    });
+
     return wrap;
+  }
+
+  private syncFullscreenButtonLabel(): void {
+    if (!this.fullscreenBtnEl) return;
+    const active = isFullscreenActive();
+    this.fullscreenBtnEl.classList.toggle('pb-fs-on', active);
+    this.fullscreenBtnEl.textContent = active
+      ? '🗗 SALIR DE PANTALLA COMPLETA'
+      : '⛶ PANTALLA COMPLETA';
   }
 
   private buildWorldsCampaignView(): HTMLElement {
@@ -1243,6 +1276,24 @@ export class MainMenu {
       }
       .pb-mm-sec:hover {
         border-color: #f0b254;
+      }
+      .pb-mm-fs {
+        justify-content: center;
+        padding: 8px 10px;
+        font-size: 10.5px;
+        font-weight: 800;
+        letter-spacing: 0.9px;
+        color: #ffd98e;
+        background: rgba(34, 25, 16, 0.88);
+        border: 1px solid rgba(240, 178, 84, 0.52);
+      }
+      .pb-mm-fs:hover {
+        border-color: #ffd166;
+      }
+      .pb-mm-fs.pb-fs-on {
+        color: #78ffaa;
+        background: rgba(16, 36, 26, 0.88);
+        border-color: rgba(120, 255, 170, 0.6);
       }
 
       /* Sub-views (Briefing, Level Select, High Scores, Controls/Credits) */

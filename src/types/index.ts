@@ -591,6 +591,7 @@ export interface ControlSettings {
   touchControlsScale: number;
   crtFilter: boolean;
   invertY: boolean;
+  showFps: boolean;
 }
 
 export type DifficultyLevel = 'recruit' | 'veteran' | 'nightmare';

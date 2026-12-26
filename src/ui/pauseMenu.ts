@@ -2,6 +2,11 @@ import { ProceduralSoundEngine } from '../audio/soundEngine';
 import { GameLoop } from '../engine/gameLoop';
 import { InputManager } from '../input/inputManager';
 import { CrtOverlay } from './crtOverlay';
+import {
+  isFullscreenActive,
+  onFullscreenChange,
+  toggleFullscreen
+} from './fullscreen';
 import { buildSettingsViewElement } from './settingsView';
 
 export interface PauseMenuCallbacks {
@@ -18,6 +23,7 @@ export class PauseMenu {
   private readonly root: HTMLDivElement;
   private readonly mainCard: HTMLDivElement;
   private readonly subtitleEl: HTMLDivElement;
+  private readonly fullscreenBtnEl: HTMLButtonElement;
   private settingsWrap: HTMLDivElement | null = null;
   private open = false;
 
@@ -45,6 +51,7 @@ export class PauseMenu {
 
       <div class="pb-pause-actions">
         <button type="button" id="pb-p-resume" class="pb-p-btn pb-p-primary pb-ui-btn">▶ REANUDAR PARTIDA [ESC]</button>
+        <button type="button" id="pb-p-fullscreen" class="pb-p-btn pb-p-fs pb-ui-btn">⛶ PANTALLA COMPLETA</button>
         <button type="button" id="pb-p-restart" class="pb-p-btn pb-ui-btn">↻ REINICIAR NIVEL</button>
         <button type="button" id="pb-p-settings" class="pb-p-btn pb-ui-btn">⚙ AJUSTES</button>
         <button type="button" id="pb-p-menu" class="pb-p-btn pb-p-danger pb-ui-btn">⌂ VOLVER AL MENÚ PRINCIPAL</button>
@@ -52,10 +59,23 @@ export class PauseMenu {
     `;
 
     this.subtitleEl = this.mainCard.querySelector('#pb-pause-sub') as HTMLDivElement;
+    this.fullscreenBtnEl = this.mainCard.querySelector('#pb-p-fullscreen') as HTMLButtonElement;
+    this.syncFullscreenLabel();
+    onFullscreenChange(() => this.syncFullscreenLabel());
 
     this.bindBtn(this.mainCard.querySelector('#pb-p-resume') as HTMLButtonElement, () => {
       this.sound.playUiConfirm();
       this.callbacks.onResume();
+    });
+
+    this.bindBtn(this.fullscreenBtnEl, () => {
+      this.sound.playUiClick();
+      void toggleFullscreen(container).then((res) => {
+        this.syncFullscreenLabel();
+        if (!res.supported) {
+          this.fullscreenBtnEl.textContent = '⛶ INSTALA LA APP PARA PANTALLA COMPLETA';
+        }
+      });
     });
 
     this.bindBtn(this.mainCard.querySelector('#pb-p-restart') as HTMLButtonElement, () => {
@@ -84,8 +104,17 @@ export class PauseMenu {
   show(sectorName: string, difficultyLabel: string): void {
     this.open = true;
     this.subtitleEl.textContent = `${sectorName} • DIFICULTAD: ${difficultyLabel}`;
+    this.syncFullscreenLabel();
     this.closeSettingsSubView();
     this.root.classList.remove('pb-hidden-el');
+  }
+
+  private syncFullscreenLabel(): void {
+    const active = isFullscreenActive();
+    this.fullscreenBtnEl.classList.toggle('pb-p-fs-on', active);
+    this.fullscreenBtnEl.textContent = active
+      ? '🗗 SALIR DE PANTALLA COMPLETA'
+      : '⛶ PANTALLA COMPLETA';
   }
 
   hide(): void {
@@ -154,7 +183,9 @@ export class PauseMenu {
       }
       .pb-pause-card {
         width: min(360px, 90vw);
-        padding: 20px 22px;
+        max-height: calc(100dvh - 24px);
+        overflow-y: auto;
+        padding: 18px 20px;
         background: rgba(14, 11, 22, 0.96);
         border: 2px solid rgba(240, 178, 84, 0.76);
         border-radius: 6px;
@@ -215,6 +246,16 @@ export class PauseMenu {
         color: #ffb8b0;
         background: rgba(68, 18, 22, 0.85);
         border-color: rgba(255, 100, 85, 0.5);
+      }
+      .pb-p-fs {
+        color: #ffd98e;
+        background: rgba(38, 28, 16, 0.9);
+        border-color: rgba(240, 178, 84, 0.55);
+      }
+      .pb-p-fs.pb-p-fs-on {
+        color: #78ffaa;
+        background: rgba(16, 38, 28, 0.9);
+        border-color: rgba(120, 255, 170, 0.58);
       }
     `;
     document.head.appendChild(style);

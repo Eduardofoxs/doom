@@ -13,6 +13,7 @@ import { EnemyManager } from './entities/enemyManager';
 import { InputManager } from './input/inputManager';
 import { CampaignManager } from './levels/campaignManager';
 import { CrtOverlay } from './ui/crtOverlay';
+import { OrientationHintBanner } from './ui/fullscreen';
 import { HudController } from './ui/hudController';
 import { MainMenu } from './ui/mainMenu';
 import { PauseMenu } from './ui/pauseMenu';
@@ -317,8 +318,38 @@ function bootstrapPhobosBreach(): void {
     }
   });
 
-  // 7. Boot directly into the Cinematic Main Menu!
+  // 7. Discreet Non-Blocking Portrait Orientation Hint (Mobile Phones)
+  new OrientationHintBanner(appContainer);
+
+  // 8. Boot directly into the Cinematic Main Menu!
   mainMenu.show();
 }
 
+/**
+ * Registers the offline-capable PWA Service Worker in production builds only,
+ * and cleans up any previously registered SW during Vite dev (`npm run dev`) so HMR never breaks.
+ */
+function initPwaServiceWorker(): void {
+  if (!('serviceWorker' in navigator)) return;
+
+  if (import.meta.env.PROD) {
+    window.addEventListener('load', () => {
+      const swUrl = `${import.meta.env.BASE_URL}sw.js`;
+      navigator.serviceWorker.register(swUrl).catch(() => {
+        // Ignore SW registration errors on restricted origins / file:// protocol
+      });
+    });
+  } else if (import.meta.env.DEV) {
+    navigator.serviceWorker
+      .getRegistrations()
+      .then((registrations) => {
+        for (const reg of registrations) {
+          void reg.unregister();
+        }
+      })
+      .catch(() => {});
+  }
+}
+
 bootstrapPhobosBreach();
+initPwaServiceWorker();
