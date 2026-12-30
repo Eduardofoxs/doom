@@ -151,10 +151,12 @@ export class HudController {
     this.veinsEl.className = 'pb-blood-veins';
 
     this.visorCanvas = document.createElement('canvas');
-    this.visorCanvas.width = 320;
-    this.visorCanvas.height = 180;
+    this.visorCanvas.width = 960;
+    this.visorCanvas.height = 540;
     this.visorCanvas.className = 'pb-visor-blood';
     this.visorCtx = this.visorCanvas.getContext('2d');
+    this.syncVisorCanvasDpr();
+    window.addEventListener('resize', () => this.syncVisorCanvasDpr());
 
     // Top telemetry, map & pause bar
     const topBar = document.createElement('div');
@@ -770,31 +772,18 @@ export class HudController {
         const vc = this.visorCtx;
         const vw = this.visorCanvas.width;
         const vh = this.visorCanvas.height;
+        const scaleRef = Math.max(1, vh / 540);
         vc.clearRect(0, 0, vw, vh);
 
         for (let i = 0; i < drops.length; i++) {
           const d = drops[i];
-          const cx = (d.xPct * 0.01) * vw;
-          const cy = (d.yPct * 0.01) * vh;
-          const r = d.sizePx * 0.42;
-          const drip = d.dripPx * 0.48;
+          const cx = d.xPct * 0.01 * vw;
+          const cy = d.yPct * 0.01 * vh;
+          const r = d.sizePx * 0.88 * scaleRef;
+          const drip = d.dripPx * 1.15 * scaleRef;
+          const seed = Math.round(d.xPct * 31 + d.yPct * 17 + i * 13);
 
-          vc.fillStyle = `rgba(115, 6, 10, ${(d.alpha * 0.88).toFixed(2)})`;
-          vc.beginPath();
-          vc.arc(cx, cy, r, 0, Math.PI * 2);
-          vc.fill();
-
-          // Gravity blood streak dripping down visor
-          vc.fillRect(cx - r * 0.36, cy, r * 0.72, drip);
-          vc.beginPath();
-          vc.arc(cx, cy + drip, r * 0.38, 0, Math.PI * 2);
-          vc.fill();
-
-          // Wet arterial specular glint
-          vc.fillStyle = `rgba(215, 36, 40, ${(d.alpha * 0.55).toFixed(2)})`;
-          vc.beginPath();
-          vc.arc(cx - r * 0.26, cy - r * 0.26, Math.max(1, r * 0.34), 0, Math.PI * 2);
-          vc.fill();
+          this.drawOrganicVisorSplat(vc, cx, cy, r, drip, d.alpha, seed);
         }
       } else if (this.lastVisorHadDrops) {
         this.lastVisorHadDrops = false;
@@ -860,6 +849,135 @@ export class HudController {
         btn.classList.toggle('pb-slot-active', wid === wpn);
       }
     }
+  }
+
+  private syncVisorCanvasDpr(): void {
+    const dpr = Math.min(2, window.devicePixelRatio || 1);
+    const vw = Math.max(320, window.innerWidth || 960);
+    const vh = Math.max(180, window.innerHeight || 540);
+    let targetW = Math.round(vw * dpr);
+    let targetH = Math.round(vh * dpr);
+    if (targetW > 1600) {
+      const s = 1600 / targetW;
+      targetW = 1600;
+      targetH = Math.max(360, Math.round(targetH * s));
+    }
+    if (this.visorCanvas.width !== targetW || this.visorCanvas.height !== targetH) {
+      this.visorCanvas.width = targetW;
+      this.visorCanvas.height = targetH;
+      this.lastVisorHadDrops = true;
+    }
+  }
+
+  private drawOrganicVisorSplat(
+    vc: CanvasRenderingContext2D,
+    cx: number,
+    cy: number,
+    r: number,
+    drip: number,
+    alpha: number,
+    seed: number
+  ): void {
+    // 1. Irregular multi-lobe coagulated arterial outer rim
+    vc.fillStyle = `rgba(74, 3, 9, ${(alpha * 0.86).toFixed(3)})`;
+    vc.beginPath();
+    const lobes = 14;
+    for (let k = 0; k <= lobes; k++) {
+      const ang = (k / lobes) * Math.PI * 2;
+      const wave =
+        1 +
+        0.24 * Math.sin(ang * 3 + seed) +
+        0.16 * Math.cos(ang * 5 - seed * 0.7);
+      const rad = r * wave;
+      const px = cx + Math.cos(ang) * rad;
+      const py = cy + Math.sin(ang) * rad * 0.92;
+      if (k === 0) vc.moveTo(px, py);
+      else vc.lineTo(px, py);
+    }
+    vc.closePath();
+    vc.fill();
+
+    // 2. Translucent wet scarlet inner core
+    const coreGrad = vc.createRadialGradient(
+      cx - r * 0.15,
+      cy - r * 0.15,
+      r * 0.08,
+      cx,
+      cy,
+      r * 0.95
+    );
+    coreGrad.addColorStop(0, `rgba(195, 16, 26, ${(alpha * 0.82).toFixed(3)})`);
+    coreGrad.addColorStop(1, `rgba(92, 4, 10, ${(alpha * 0.4).toFixed(3)})`);
+    vc.fillStyle = coreGrad;
+    vc.fill();
+
+    // 3. Tapered viscous gravity rivulet + pendant drop bead
+    if (drip > 2) {
+      const topW = Math.max(1.8, r * 0.34);
+      const botW = Math.max(1.3, r * 0.18);
+      const sway = Math.sin(seed * 1.9) * r * 0.16;
+      vc.fillStyle = `rgba(112, 5, 12, ${(alpha * 0.86).toFixed(3)})`;
+      vc.beginPath();
+      vc.moveTo(cx - topW, cy + r * 0.35);
+      vc.quadraticCurveTo(
+        cx - botW + sway * 0.5,
+        cy + drip * 0.55,
+        cx - botW + sway,
+        cy + drip
+      );
+      vc.arc(cx + sway, cy + drip, botW * 1.35, Math.PI, 0, true);
+      vc.quadraticCurveTo(
+        cx + botW + sway * 0.5,
+        cy + drip * 0.55,
+        cx + topW,
+        cy + r * 0.35
+      );
+      vc.closePath();
+      vc.fill();
+
+      // Specular glint on pendant drop tip
+      vc.fillStyle = `rgba(255, 140, 150, ${(alpha * 0.52).toFixed(3)})`;
+      vc.beginPath();
+      vc.arc(
+        cx + sway - botW * 0.35,
+        cy + drip + botW * 0.2,
+        Math.max(0.9, botW * 0.45),
+        0,
+        Math.PI * 2
+      );
+      vc.fill();
+    }
+
+    // 4. Radial satellite micro-spatter droplets
+    vc.fillStyle = `rgba(128, 7, 15, ${(alpha * 0.78).toFixed(3)})`;
+    for (let s = 0; s < 4; s++) {
+      const sang = seed * 0.9 + s * 1.62;
+      const sdist = r * (1.35 + ((seed + s * 7) % 5) * 0.18);
+      const sr = Math.max(1.1, r * (0.13 + (s % 2) * 0.06));
+      vc.beginPath();
+      vc.arc(
+        cx + Math.cos(sang) * sdist,
+        cy + Math.sin(sang) * sdist,
+        sr,
+        0,
+        Math.PI * 2
+      );
+      vc.fill();
+    }
+
+    // 5. Wet arterial glass highlight crescent
+    vc.fillStyle = `rgba(255, 120, 130, ${(alpha * 0.48).toFixed(3)})`;
+    vc.beginPath();
+    vc.ellipse(
+      cx - r * 0.28,
+      cy - r * 0.28,
+      Math.max(1.2, r * 0.26),
+      Math.max(0.9, r * 0.14),
+      -0.6,
+      0,
+      Math.PI * 2
+    );
+    vc.fill();
   }
 
   private buildFocusPromptHtml(focus: InteractionFocus | null): string {
@@ -1053,7 +1171,6 @@ export class HudController {
         inset: 0;
         width: 100%;
         height: 100%;
-        image-rendering: pixelated;
         pointer-events: none;
       }
       .pb-topbar {

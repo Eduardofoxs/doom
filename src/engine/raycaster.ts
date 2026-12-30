@@ -7,6 +7,9 @@ import {
   LevelMap,
   Particle25D,
   PlayerState,
+  SPRITE_MASK,
+  SPRITE_SHIFT,
+  SPRITE_SIZE,
   TEX_MASK,
   TEX_SHIFT,
   TEX_SIZE,
@@ -17,13 +20,13 @@ import {
 import { World } from './world';
 
 const MAX_DDA_STEPS = 96;
-const MAX_GRATE_SLICES = 2048;
-const MAX_DEPTH_ITEMS = 3072;
+const MAX_GRATE_SLICES = 4096;
+const MAX_DEPTH_ITEMS = 5120;
 const MAX_DYN_LIGHTS = 64;
-const FOG_DISTANCE_SCALE = 2.45;
-const FLASHLIGHT_MAX_RANGE = 11.2;
+const FOG_DISTANCE_SCALE = 2.75;
+const FLASHLIGHT_MAX_RANGE = 10.8;
 const FLASHLIGHT_INV_RANGE = 1 / FLASHLIGHT_MAX_RANGE;
-const FLASHLIGHT_PEAK_BOOST = 15;
+const FLASHLIGHT_PEAK_BOOST = 18.5;
 
 const enum DepthItemKind {
   GRATE = 0,
@@ -100,6 +103,7 @@ export class Raycaster {
   private curSkyPixels!: Uint32Array;
   private curSkyW = 0;
   private curSkyH = 0;
+  private curSkyHorizonY = 138;
   private curSkyVScale = 1;
   private curPosX = 0;
   private curPosY = 0;
@@ -319,8 +323,8 @@ export class Raycaster {
 
     for (let y = 0; y < h; y++) {
       const normY = (y - screenCenterY) * invScreenHalfH;
-      const vCone = 1 - normY * normY * 1.55;
-      const clampedCone = vCone > 0 ? vCone : 0;
+      const vCone = 1 - normY * normY * 1.65;
+      const clampedCone = vCone > 0 ? vCone * (0.68 + 0.32 * vCone) : 0;
       rowFlashTbl[y] = clampedCone;
       rowFlashFpTbl[y] = (clampedCone * 256) | 0;
       const absDy = Math.abs(y - horizon);
@@ -335,7 +339,8 @@ export class Raycaster {
     this.curPortalFrameIdx = ((elapsedSeconds * portalTex.fps) | 0) % portalTex.frames.length;
 
     const invTwoPi = 1 / (Math.PI * 2);
-    const skyVScale = (skyH - 20) / Math.max(100, h * 0.94);
+    const skyHorizonY = skyH - Math.round(skyH * 0.1375);
+    const skyVScale = (skyH - Math.round(skyH * 0.125)) / Math.max(100, h * 0.94);
 
     this.curPosX = posX;
     this.curPosY = posY;
@@ -343,6 +348,7 @@ export class Raycaster {
     this.curProjPlaneDist = projPlaneDist;
     this.curHorizon = horizon;
     this.curAmbientBias = ambientLightBias;
+    this.curSkyHorizonY = skyHorizonY;
     this.curSkyVScale = skyVScale;
 
     let grateCount = 0;
@@ -350,10 +356,11 @@ export class Raycaster {
 
     // --- FRONT-TO-BACK ZERO-OVERDRAW MULTI-HEIGHT PORTAL DDA PASS ---
     for (let x = 0; x < w; x++) {
-      // Pixel-center optical ray keeps low-res (196p) and high-res (380p) locked onto CSS 50% crosshair
+      // Pixel-center optical ray keeps low-res (260p) and high-res (540p) locked onto CSS 50% crosshair
       const cameraX = (x + 0.5) * invW2 - 1;
-      const hConeRaw = 1 - cameraX * cameraX * 1.95;
-      const colFlash = hConeRaw > 0 ? hConeRaw * flashlightPower : 0;
+      const hConeRaw = 1 - cameraX * cameraX * 2.1;
+      const colFlash =
+        hConeRaw > 0 ? hConeRaw * (0.68 + 0.32 * hConeRaw) * flashlightPower : 0;
       const rayDirX = dirX + planeX * cameraX;
       const rayDirY = dirY + planeY * cameraX;
 
@@ -670,11 +677,12 @@ export class Raycaster {
               : fxMode === LightFxKind.EMERGENCY_RED
                 ? this.alarmBoostLut[(currIdx >> 2) & 3]
                 : 0;
+          const flashAtten = 1 - bDist * FLASHLIGHT_INV_RANGE;
           const flashBoost =
-            bDist < FLASHLIGHT_MAX_RANGE
-              ? (colFlash * (1 - bDist * FLASHLIGHT_INV_RANGE) * FLASHLIGHT_PEAK_BOOST) | 0
+            flashAtten > 0
+              ? (colFlash * flashAtten * (0.45 + 0.55 * flashAtten) * FLASHLIGHT_PEAK_BOOST) | 0
               : 0;
-          const nearAura = bDist < 2.2 ? ((1 - bDist * 0.45) * 5) | 0 : 0;
+          const nearAura = bDist < 1.95 ? ((1 - bDist * 0.51) * 4) | 0 : 0;
           const dirPenalty = side === 1 ? 4 : 0;
           const fogPenalty = (bDist * FOG_DISTANCE_SCALE) | 0;
           const dynBoost =
@@ -705,7 +713,7 @@ export class Raycaster {
         if (ceilGrid[currIdx] === TextureId.NONE) {
           let pIdx = this.colYTop * w + x;
           for (let y = this.colYTop; y <= this.colYBot; y++) {
-            let skyY = (skyH - 22 - (horizon - y) * skyVScale) | 0;
+            let skyY = (skyHorizonY - (horizon - y) * skyVScale) | 0;
             if (skyY < 0) skyY = 0;
             else if (skyY >= skyH) skyY = skyH - 1;
             buf[pIdx] = skyPixels[skyY * skyW + skyX];
@@ -810,11 +818,12 @@ export class Raycaster {
       const skyW = this.curSkyW;
       const skyH = this.curSkyH;
       const skyX = this.colSkyX;
+      const skyHorizonY = this.curSkyHorizonY;
       const skyVScale = this.curSkyVScale;
       const skyPixels = this.curSkyPixels;
       let pIdx = yTop * w + x;
       for (let y = yTop; y <= skyEnd; y++) {
-        let skyY = (skyH - 22 - (horizon - y) * skyVScale) | 0;
+        let skyY = (skyHorizonY - (horizon - y) * skyVScale) | 0;
         if (skyY < 0) skyY = 0;
         else if (skyY >= skyH) skyY = skyH - 1;
         buf[pIdx] = skyPixels[skyY * skyW + skyX];
@@ -919,9 +928,10 @@ export class Raycaster {
               if (dist > maxColDepth) maxColDepth = dist;
               const tx = (((posX + rayDirX * dist) * TEX_SIZE) | 0) & TEX_MASK;
               const ty = (((posY + rayDirY * dist) * TEX_SIZE) | 0) & TEX_MASK;
+              const fAtten = 1 - dist * FLASHLIGHT_INV_RANGE;
               const flashBoost =
-                dist < FLASHLIGHT_MAX_RANGE
-                  ? (colFlashPeak * rowFlashTbl[y] * (1 - dist * FLASHLIGHT_INV_RANGE)) | 0
+                fAtten > 0
+                  ? (colFlashPeak * rowFlashTbl[y] * fAtten * (0.45 + 0.55 * fAtten)) | 0
                   : 0;
               let light = ceilBaseLight + flashBoost - ((dist * FOG_DISTANCE_SCALE) | 0);
               if (light < 0) light = 0;
@@ -942,9 +952,10 @@ export class Raycaster {
 
             const dynBoost =
               cellDynCount > 0 ? this.sampleCellLights(wx, wy, cellDynCount) : 0;
+            const fAtten = 1 - dist * FLASHLIGHT_INV_RANGE;
             const flashBoost =
-              hasFlash && dist < FLASHLIGHT_MAX_RANGE
-                ? (colFlashPeak * rowFlashTbl[y] * (1 - dist * FLASHLIGHT_INV_RANGE)) | 0
+              hasFlash && fAtten > 0
+                ? (colFlashPeak * rowFlashTbl[y] * fAtten * (0.45 + 0.55 * fAtten)) | 0
                 : 0;
             let light = ceilBaseLight + flashBoost + dynBoost - ((dist * FOG_DISTANCE_SCALE) | 0);
             if (light < 0) light = 0;
@@ -986,7 +997,7 @@ export class Raycaster {
               if (dist > maxColDepth) maxColDepth = dist;
               const tx = (((posX + rayDirX * dist) * TEX_SIZE) | 0) & TEX_MASK;
               const ty = (((posY + rayDirY * dist) * TEX_SIZE) | 0) & TEX_MASK;
-              const nearAura = dist < 2.2 ? ((1 - dist * 0.45) * 5) | 0 : 0;
+              const nearAura = dist < 1.95 ? ((1 - dist * 0.51) * 4) | 0 : 0;
               let light = baseSectorLight + nearAura - ((dist * FOG_DISTANCE_SCALE) | 0);
               if (light < 0) light = 0;
               else if (light >= LIGHT_LEVELS) light = LIGHT_LEVELS - 1;
@@ -1000,11 +1011,12 @@ export class Raycaster {
               if (dist > maxColDepth) maxColDepth = dist;
               const tx = (((posX + rayDirX * dist) * TEX_SIZE) | 0) & TEX_MASK;
               const ty = (((posY + rayDirY * dist) * TEX_SIZE) | 0) & TEX_MASK;
+              const fAtten = 1 - dist * FLASHLIGHT_INV_RANGE;
               const flashBoost =
-                dist < FLASHLIGHT_MAX_RANGE
-                  ? (colFlashPeak * rowFlashTbl[y] * (1 - dist * FLASHLIGHT_INV_RANGE)) | 0
+                fAtten > 0
+                  ? (colFlashPeak * rowFlashTbl[y] * fAtten * (0.45 + 0.55 * fAtten)) | 0
                   : 0;
-              const nearAura = dist < 2.2 ? ((1 - dist * 0.45) * 5) | 0 : 0;
+              const nearAura = dist < 1.95 ? ((1 - dist * 0.51) * 4) | 0 : 0;
               let light =
                 baseSectorLight + flashBoost + nearAura - ((dist * FOG_DISTANCE_SCALE) | 0);
               if (light < 0) light = 0;
@@ -1025,9 +1037,10 @@ export class Raycaster {
 
             const dynBoost =
               cellDynCount > 0 ? this.sampleCellLights(wx, wy, cellDynCount) : 0;
+            const fAtten = 1 - dist * FLASHLIGHT_INV_RANGE;
             const flashBoost =
-              hasFlash && dist < FLASHLIGHT_MAX_RANGE
-                ? (colFlashPeak * rowFlashTbl[y] * (1 - dist * FLASHLIGHT_INV_RANGE)) | 0
+              hasFlash && fAtten > 0
+                ? (colFlashPeak * rowFlashTbl[y] * fAtten * (0.45 + 0.55 * fAtten)) | 0
                 : 0;
             const nearAura = dist < 2.2 ? ((1 - dist * 0.45) * 5) | 0 : 0;
             let light =
@@ -1092,11 +1105,12 @@ export class Raycaster {
         : fxMode === LightFxKind.EMERGENCY_RED
           ? this.alarmBoostLut[alarmPhase]
           : 0;
+    const wAtten = 1 - perpDist * FLASHLIGHT_INV_RANGE;
     const flashBoost =
-      perpDist < FLASHLIGHT_MAX_RANGE
-        ? (colFlashVal * (1 - perpDist * FLASHLIGHT_INV_RANGE) * FLASHLIGHT_PEAK_BOOST) | 0
+      wAtten > 0
+        ? (colFlashVal * wAtten * (0.45 + 0.55 * wAtten) * FLASHLIGHT_PEAK_BOOST) | 0
         : 0;
-    const nearAura = perpDist < 2.2 ? ((1 - perpDist * 0.45) * 5) | 0 : 0;
+    const nearAura = perpDist < 1.95 ? ((1 - perpDist * 0.51) * 4) | 0 : 0;
     const dirPenalty = hitSide === 1 ? 4 : 0;
     const fogPenalty = (perpDist * FOG_DISTANCE_SCALE) | 0;
     const dynBoost =
@@ -1355,13 +1369,15 @@ export class Raycaster {
                 ? this.alarmBoostLut[(cIdx >> 2) & 3]
                 : 0;
           const camX = item.tx / ty;
-          const sConeRaw = 1 - camX * camX * 1.95;
-          const sCone = sConeRaw > 0 ? sConeRaw * flashlightPower : 0;
+          const sConeRaw = 1 - camX * camX * 2.1;
+          const sCone =
+            sConeRaw > 0 ? sConeRaw * (0.68 + 0.32 * sConeRaw) * flashlightPower : 0;
+          const sAtten = 1 - ty * FLASHLIGHT_INV_RANGE;
           spriteFlashBoost =
-            ty < FLASHLIGHT_MAX_RANGE
-              ? (sCone * (1 - ty * FLASHLIGHT_INV_RANGE) * FLASHLIGHT_PEAK_BOOST) | 0
+            sAtten > 0
+              ? (sCone * sAtten * (0.45 + 0.55 * sAtten) * FLASHLIGHT_PEAK_BOOST) | 0
               : 0;
-          const nearAura = ty < 2.2 ? ((1 - ty * 0.45) * 5) | 0 : 0;
+          const nearAura = ty < 1.95 ? ((1 - ty * 0.51) * 4) | 0 : 0;
           const fog = (ty * FOG_DISTANCE_SCALE) | 0;
           const dyn =
             pLightCount > 0 ? this.samplePackedLightsAtPoint(sp.x, sp.y) : 0;
@@ -1373,7 +1389,7 @@ export class Raycaster {
         const shadedArr = frame.shaded;
         const flatShaded = shadedArr[baseLightLevel];
         const rFpTbl = this.rowFlashFpTable;
-        const stepFp = ((TEX_SIZE * 65536) / spriteSize) | 0;
+        const stepFp = ((SPRITE_SIZE * 65536) / spriteSize) | 0;
         const tintColor =
           sp.tintMode === 'white'
             ? this.packedWhiteHit
@@ -1385,29 +1401,29 @@ export class Raycaster {
         for (let stripe = drawStartX; stripe <= drawEndX; stripe++) {
           if (depthLimit >= zBuf[stripe]) continue;
 
-          const texX = (((stripe - hLeftExact) * TEX_SIZE) / spriteSize) | 0;
-          if (texX < 0 || texX >= TEX_SIZE) continue;
+          const texX = (((stripe - hLeftExact) * SPRITE_SIZE) / spriteSize) | 0;
+          if (texX < 0 || texX >= SPRITE_SIZE) continue;
 
           let texPosFp = ((drawStartY - vTopExact) * stepFp) | 0;
           let pixIdx = drawStartY * w + stripe;
 
           if (tintColor !== 0) {
             for (let y = drawStartY; y <= drawEndY; y++) {
-              const texY = (texPosFp >>> 16) & TEX_MASK;
+              const texY = (texPosFp >>> 16) & SPRITE_MASK;
               texPosFp += stepFp;
-              if (depthLimit < depthBuf[pixIdx] && flatShaded[(texY << TEX_SHIFT) + texX] !== 0) {
+              if (depthLimit < depthBuf[pixIdx] && flatShaded[(texY << SPRITE_SHIFT) + texX] !== 0) {
                 buf[pixIdx] = tintColor;
               }
               pixIdx += w;
             }
           } else if (spriteFlashBoost > 0) {
             for (let y = drawStartY; y <= drawEndY; y++) {
-              const texY = (texPosFp >>> 16) & TEX_MASK;
+              const texY = (texPosFp >>> 16) & SPRITE_MASK;
               texPosFp += stepFp;
               if (depthLimit < depthBuf[pixIdx]) {
                 let sl = baseLightLevel + ((spriteFlashBoost * rFpTbl[y]) >> 8);
                 if (sl >= LIGHT_LEVELS) sl = LIGHT_LEVELS - 1;
-                const col = shadedArr[sl][(texY << TEX_SHIFT) + texX];
+                const col = shadedArr[sl][(texY << SPRITE_SHIFT) + texX];
                 if (col !== 0) {
                   buf[pixIdx] = col;
                 }
@@ -1416,10 +1432,10 @@ export class Raycaster {
             }
           } else {
             for (let y = drawStartY; y <= drawEndY; y++) {
-              const texY = (texPosFp >>> 16) & TEX_MASK;
+              const texY = (texPosFp >>> 16) & SPRITE_MASK;
               texPosFp += stepFp;
               if (depthLimit < depthBuf[pixIdx]) {
-                const col = flatShaded[(texY << TEX_SHIFT) + texX];
+                const col = flatShaded[(texY << SPRITE_SHIFT) + texX];
                 if (col !== 0) {
                   buf[pixIdx] = col;
                 }

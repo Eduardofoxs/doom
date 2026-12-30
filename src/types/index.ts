@@ -3,9 +3,12 @@
  * Phase 1 Engine + Phase 2 Combat + Phase 3 Enemies & AI + Phase 4 Campaign, Doors & Boss.
  */
 
-export const TEX_SIZE = 64;
-export const TEX_SHIFT = 6; // 2^6 = 64
-export const TEX_MASK = 63;
+export const TEX_SIZE = 128;
+export const TEX_SHIFT = 7; // 2^7 = 128
+export const TEX_MASK = 127;
+export const SPRITE_SIZE = 64;
+export const SPRITE_SHIFT = 6; // 2^6 = 64
+export const SPRITE_MASK = 63;
 export const LIGHT_LEVELS = 32; // 0 (dark fog) .. 31 (full bright)
 
 export enum TextureId {

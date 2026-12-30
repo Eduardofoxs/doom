@@ -26,12 +26,12 @@ import { Raycaster } from './raycaster';
 import { World } from './world';
 
 const SHORT_AXIS_TARGETS: Record<Exclude<ResolutionMode, 'auto'>, number> = {
-  high: 380,
-  retro: 270,
-  performance: 196
+  high: 540,
+  retro: 380,
+  performance: 260
 };
 
-const AUTO_BASE_SHORT_AXIS = 288;
+const AUTO_BASE_SHORT_AXIS = 400;
 
 export interface GameLoopCallbacks {
   onTelemetry?: (telemetry: RenderTelemetry) => void;
@@ -918,12 +918,12 @@ export class GameLoop {
     if (this.resolutionMode === 'auto') {
       if (this.cooldownFrames > 0) {
         this.cooldownFrames--;
-      } else if (this.smoothFrameMs > 18.4 && this.autoScale > 0.6) {
-        this.autoScale = Math.max(0.6, +(this.autoScale - 0.1).toFixed(2));
+      } else if (this.smoothFrameMs > 18.2 && this.autoScale > 0.65) {
+        this.autoScale = Math.max(0.65, +(this.autoScale - 0.1).toFixed(2));
         this.applyViewportResolution();
         this.cooldownFrames = 45;
-      } else if (this.smoothFrameMs < 14.5 && workMs < 7.5 && this.autoScale < 1.05) {
-        this.autoScale = Math.min(1.05, +(this.autoScale + 0.08).toFixed(2));
+      } else if (this.smoothFrameMs < 14.8 && workMs < 8.2 && this.autoScale < 1.35) {
+        this.autoScale = Math.min(1.35, +(this.autoScale + 0.08).toFixed(2));
         this.applyViewportResolution();
         this.cooldownFrames = 90;
       }
@@ -971,7 +971,7 @@ export class GameLoop {
     }
 
     // Preserve exact viewport aspect ratio on 20:9 / 21:9 phones & ultrawide monitors so crosshair/headshots never drift
-    const maxAxis = 960;
+    const maxAxis = 1280;
     const longest = Math.max(internalW, internalH);
     if (longest > maxAxis) {
       const clampScale = maxAxis / longest;

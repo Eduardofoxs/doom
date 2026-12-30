@@ -1,8 +1,9 @@
 import {
   KeyColor,
   LIGHT_LEVELS,
+  SPRITE_SHIFT,
+  SPRITE_SIZE,
   SpriteId,
-  TEX_SIZE,
   TextureFrame,
   TOTAL_SPRITE_COUNT
 } from '../types';
@@ -11,7 +12,7 @@ import {
   generateEnemyProjectileSprites
 } from './enemySprites';
 
-const FOG_COLOR = { r: 4, g: 3, b: 6 };
+const FOG_COLOR = { r: 3, g: 3, b: 4 };
 
 function clampByte(v: number): number {
   return v < 0 ? 0 : v > 255 ? 255 : v | 0;
@@ -24,18 +25,18 @@ function hash2D(ix: number, iy: number, seed: number): number {
 }
 
 class SpriteBuilder {
-  readonly raw = new Uint32Array(TEX_SIZE * TEX_SIZE);
-  readonly rgb = new Uint8Array(TEX_SIZE * TEX_SIZE * 3);
-  readonly alpha = new Uint8Array(TEX_SIZE * TEX_SIZE);
-  readonly emissive = new Uint8Array(TEX_SIZE * TEX_SIZE);
+  readonly raw = new Uint32Array(SPRITE_SIZE * SPRITE_SIZE);
+  readonly rgb = new Uint8Array(SPRITE_SIZE * SPRITE_SIZE * 3);
+  readonly alpha = new Uint8Array(SPRITE_SIZE * SPRITE_SIZE);
+  readonly emissive = new Uint8Array(SPRITE_SIZE * SPRITE_SIZE);
 
   constructor(private readonly isLE: boolean) {}
 
   set(x: number, y: number, r: number, g: number, b: number, emit = 0): void {
     const ix = x | 0;
     const iy = y | 0;
-    if (ix < 0 || ix >= TEX_SIZE || iy < 0 || iy >= TEX_SIZE) return;
-    const idx = (iy << 6) + ix;
+    if (ix < 0 || ix >= SPRITE_SIZE || iy < 0 || iy >= SPRITE_SIZE) return;
+    const idx = (iy << SPRITE_SHIFT) + ix;
     const cr = clampByte(r);
     const cg = clampByte(g);
     const cb = clampByte(b);
@@ -99,22 +100,30 @@ class SpriteBuilder {
 
   build(): TextureFrame {
     const shaded: Uint32Array[] = new Array(LIGHT_LEVELS);
+    const totalPixels = SPRITE_SIZE * SPRITE_SIZE;
     for (let lvl = 0; lvl < LIGHT_LEVELS; lvl++) {
-      const table = new Uint32Array(TEX_SIZE * TEX_SIZE);
+      const table = new Uint32Array(totalPixels);
       const norm = lvl / (LIGHT_LEVELS - 1);
-      const lightFactor = 0.04 + 0.96 * Math.pow(norm, 1.42);
-      const fogBlend = Math.pow(1 - norm, 1.62) * 0.9;
+      const lightFactor = 0.025 + 0.995 * Math.pow(norm, 1.58);
+      const fogBlend = Math.pow(1 - norm, 1.55) * 0.94;
+      const desat = Math.pow(1 - norm, 1.4) * 0.34;
 
-      for (let i = 0; i < TEX_SIZE * TEX_SIZE; i++) {
+      for (let i = 0; i < totalPixels; i++) {
         if (this.alpha[i] === 0) {
           table[i] = 0;
           continue;
         }
         const c3 = i * 3;
-        const r = this.rgb[c3];
-        const g = this.rgb[c3 + 1];
-        const b = this.rgb[c3 + 2];
+        let r = this.rgb[c3];
+        let g = this.rgb[c3 + 1];
+        let b = this.rgb[c3 + 2];
         const emit = this.emissive[i] / 255;
+
+        const luma = r * 0.299 + g * 0.587 + b * 0.114;
+        const effDesat = desat * (1 - emit);
+        r = r + (luma - r) * effDesat;
+        g = g + (luma - g) * effDesat;
+        b = b + (luma - b) * effDesat;
 
         const effLight = lightFactor + (1 - lightFactor) * emit;
         const effFog = fogBlend * (1 - emit * 0.9);

@@ -55,10 +55,10 @@ export function buildSettingsViewElement(opts: SettingsViewOptions): HTMLDivElem
       <label class="pb-sv-row">
         <span>ESCALA DE RESOLUCIÓN</span>
         <select id="pb-sv-res">
-          <option value="auto">AUTO (60+ FPS DINÁMICO)</option>
-          <option value="high">ALTA (380p NÍTIDO)</option>
-          <option value="retro">MEDIA (270p PIXEL-ART)</option>
-          <option value="performance">BAJA (196p MÁX. FLUIDEZ)</option>
+          <option value="auto">AUTO (60+ FPS ADAPTATIVO)</option>
+          <option value="high">ALTA (540p DETALLE HD)</option>
+          <option value="retro">MEDIA (380p EQUILIBRADO)</option>
+          <option value="performance">BAJA (260p MÁX. FLUIDEZ)</option>
         </select>
       </label>
 
