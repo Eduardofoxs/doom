@@ -585,10 +585,25 @@ export interface InputSnapshot {
   spaceJustPressed: boolean;
 }
 
+export type GraphicsPreset = 'auto' | 'low' | 'medium' | 'high';
+
+export type PixelRatioScaleMode = 'auto' | 'low' | 'medium' | 'high' | 'native';
+
+export type FlashlightShadowMode = 'off' | 'medium' | 'high';
+
+export type MaterialLightQuality = 'basic' | 'full';
+
+export type ParticleDensityMode = 'low' | 'normal' | 'high';
+
 export interface ControlSettings {
   mouseSensitivity: number;
   touchSensitivity: number;
   resolutionScaleMode: ResolutionMode;
+  graphicsPreset: GraphicsPreset;
+  pixelRatioMode: PixelRatioScaleMode;
+  flashlightShadows: FlashlightShadowMode;
+  materialQuality: MaterialLightQuality;
+  particleDensity: ParticleDensityMode;
   musicVolume: number;
   sfxVolume: number;
   touchControlsScale: number;

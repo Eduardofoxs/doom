@@ -1,7 +1,92 @@
-import { ControlSettings, DeviceInputMode, InputSnapshot, ResolutionMode } from '../types';
+import {
+  ControlSettings,
+  DeviceInputMode,
+  FlashlightShadowMode,
+  GraphicsPreset,
+  InputSnapshot,
+  MaterialLightQuality,
+  ParticleDensityMode,
+  PixelRatioScaleMode,
+  ResolutionMode
+} from '../types';
 import { TouchControlsOverlay } from './touchControls';
 
 const STORAGE_KEY = 'phobos_breach_settings_v1';
+
+export function detectMobileHardware(): boolean {
+  if (typeof window === 'undefined') return false;
+  const coarseNoHover = window.matchMedia('(hover: none) and (pointer: coarse)').matches;
+  const mobileUa = /Android|iPhone|iPad|iPod|Mobile/i.test(navigator.userAgent || '');
+  return coarseNoHover || mobileUa;
+}
+
+export function mapPixelRatioToLegacyResolutionMode(mode: PixelRatioScaleMode): ResolutionMode {
+  switch (mode) {
+    case 'low':
+      return 'performance';
+    case 'medium':
+      return 'retro';
+    case 'high':
+    case 'native':
+      return 'high';
+    case 'auto':
+    default:
+      return 'auto';
+  }
+}
+
+export function resolveGraphicsPresetFields(
+  preset: GraphicsPreset,
+  isMobile = detectMobileHardware()
+): Pick<
+  ControlSettings,
+  | 'graphicsPreset'
+  | 'pixelRatioMode'
+  | 'flashlightShadows'
+  | 'materialQuality'
+  | 'particleDensity'
+  | 'resolutionScaleMode'
+> {
+  switch (preset) {
+    case 'low':
+      return {
+        graphicsPreset: 'low',
+        pixelRatioMode: 'low',
+        flashlightShadows: 'off',
+        materialQuality: 'basic',
+        particleDensity: 'low',
+        resolutionScaleMode: 'performance'
+      };
+    case 'medium':
+      return {
+        graphicsPreset: 'medium',
+        pixelRatioMode: 'medium',
+        flashlightShadows: 'medium',
+        materialQuality: 'full',
+        particleDensity: 'normal',
+        resolutionScaleMode: 'retro'
+      };
+    case 'high':
+      return {
+        graphicsPreset: 'high',
+        pixelRatioMode: 'high',
+        flashlightShadows: 'high',
+        materialQuality: 'full',
+        particleDensity: 'high',
+        resolutionScaleMode: 'high'
+      };
+    case 'auto':
+    default:
+      return {
+        graphicsPreset: 'auto',
+        pixelRatioMode: 'auto',
+        flashlightShadows: isMobile ? 'off' : 'medium',
+        materialQuality: 'full',
+        particleDensity: isMobile ? 'normal' : 'high',
+        resolutionScaleMode: 'auto'
+      };
+  }
+}
 
 /**
  * Unified Dual Input Controller (PC Desktop/Hybrid Laptop + Mobile Touch).
@@ -507,10 +592,11 @@ export class InputManager {
   }
 
   private loadSettings(): ControlSettings {
+    const autoGfx = resolveGraphicsPresetFields('auto');
     const defaults: ControlSettings = {
       mouseSensitivity: 1.0,
       touchSensitivity: 1.0,
-      resolutionScaleMode: 'auto',
+      ...autoGfx,
       musicVolume: 0.55,
       sfxVolume: 0.8,
       touchControlsScale: 1.0,
@@ -523,6 +609,37 @@ export class InputManager {
       if (!raw) return defaults;
       const parsed = JSON.parse(raw) as Partial<ControlSettings>;
       const validModes: ResolutionMode[] = ['auto', 'high', 'retro', 'performance'];
+      const validPresets: GraphicsPreset[] = ['auto', 'low', 'medium', 'high'];
+      const validPixelRatios: PixelRatioScaleMode[] = ['auto', 'low', 'medium', 'high', 'native'];
+      const validShadows: FlashlightShadowMode[] = ['off', 'medium', 'high'];
+      const validMaterials: MaterialLightQuality[] = ['basic', 'full'];
+      const validParticles: ParticleDensityMode[] = ['low', 'normal', 'high'];
+
+      const graphicsPreset =
+        parsed.graphicsPreset && validPresets.includes(parsed.graphicsPreset)
+          ? parsed.graphicsPreset
+          : defaults.graphicsPreset;
+      const presetFallback = resolveGraphicsPresetFields(graphicsPreset);
+
+      // Migrate legacy resolutionScaleMode cleanly if pixelRatioMode wasn't saved yet
+      let migratedPixelRatio: PixelRatioScaleMode = presetFallback.pixelRatioMode;
+      if (!parsed.pixelRatioMode && parsed.resolutionScaleMode) {
+        if (parsed.resolutionScaleMode === 'performance') migratedPixelRatio = 'low';
+        else if (parsed.resolutionScaleMode === 'retro') migratedPixelRatio = 'medium';
+        else if (parsed.resolutionScaleMode === 'high') migratedPixelRatio = 'high';
+        else migratedPixelRatio = 'auto';
+      }
+
+      const pixelRatioMode =
+        parsed.pixelRatioMode && validPixelRatios.includes(parsed.pixelRatioMode)
+          ? parsed.pixelRatioMode
+          : migratedPixelRatio;
+
+      const resolutionScaleMode =
+        parsed.resolutionScaleMode && validModes.includes(parsed.resolutionScaleMode)
+          ? parsed.resolutionScaleMode
+          : mapPixelRatioToLegacyResolutionMode(pixelRatioMode);
+
       return {
         mouseSensitivity:
           typeof parsed.mouseSensitivity === 'number'
@@ -532,10 +649,21 @@ export class InputManager {
           typeof parsed.touchSensitivity === 'number'
             ? Math.max(0.2, Math.min(3.0, parsed.touchSensitivity))
             : defaults.touchSensitivity,
-        resolutionScaleMode:
-          parsed.resolutionScaleMode && validModes.includes(parsed.resolutionScaleMode)
-            ? parsed.resolutionScaleMode
-            : defaults.resolutionScaleMode,
+        resolutionScaleMode,
+        graphicsPreset,
+        pixelRatioMode,
+        flashlightShadows:
+          parsed.flashlightShadows && validShadows.includes(parsed.flashlightShadows)
+            ? parsed.flashlightShadows
+            : presetFallback.flashlightShadows,
+        materialQuality:
+          parsed.materialQuality && validMaterials.includes(parsed.materialQuality)
+            ? parsed.materialQuality
+            : presetFallback.materialQuality,
+        particleDensity:
+          parsed.particleDensity && validParticles.includes(parsed.particleDensity)
+            ? parsed.particleDensity
+            : presetFallback.particleDensity,
         musicVolume:
           typeof parsed.musicVolume === 'number'
             ? Math.max(0, Math.min(1, parsed.musicVolume))

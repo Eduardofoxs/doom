@@ -1,7 +1,16 @@
 import { ProceduralSoundEngine } from '../audio/soundEngine';
 import { GameLoop } from '../engine/gameLoop';
-import { InputManager } from '../input/inputManager';
-import { ResolutionMode } from '../types';
+import {
+  InputManager,
+  resolveGraphicsPresetFields
+} from '../input/inputManager';
+import {
+  FlashlightShadowMode,
+  GraphicsPreset,
+  MaterialLightQuality,
+  ParticleDensityMode,
+  PixelRatioScaleMode
+} from '../types';
 import { CrtOverlay } from './crtOverlay';
 
 export interface SettingsViewOptions {
@@ -15,8 +24,8 @@ export interface SettingsViewOptions {
 
 /**
  * Reusable Tactical Settings View shared between the Main Menu and the Pause Menu.
- * Controls: Music & SFX Volume, Mouse & Touch Sensitivity, Resolution Scale (Baja/Media/Alta/Auto),
- * Touch Controls Size, and Optional CRT / Scanlines Filter.
+ * Controls 3D WebGL Graphics (Profile, PixelRatio Scale, Flashlight Soft Shadows, PBR & Dynamic Lights,
+ * Particle Density), Audio Volumes, Mouse/Touch Sensitivity, Touch UI Scale, Y-Axis, FPS Counter & CRT Filter.
  */
 export function buildSettingsViewElement(opts: SettingsViewOptions): HTMLDivElement {
   injectSettingsViewStyles();
@@ -31,6 +40,57 @@ export function buildSettingsViewElement(opts: SettingsViewOptions): HTMLDivElem
   wrap.innerHTML = `
     <div class="pb-sv-hdr">⚙ AJUSTES DEL SISTEMA UAC</div>
 
+    <div class="pb-sv-sec">MOTOR GRÁFICO 3D (WEBGL)</div>
+    <div class="pb-sv-grid">
+      <label class="pb-sv-row">
+        <span>PERFIL GRÁFICO 3D</span>
+        <select id="pb-sv-preset">
+          <option value="auto">AUTO (DETECTA PC / MÓVIL)</option>
+          <option value="low">BAJO (MÁX. FLUIDEZ)</option>
+          <option value="medium">MEDIO (EQUILIBRADO)</option>
+          <option value="high">ALTO (HORROR MÁXIMO)</option>
+        </select>
+      </label>
+
+      <label class="pb-sv-row">
+        <span>ESCALA DE RESOLUCIÓN (PIXELRATIO)</span>
+        <select id="pb-sv-dpr">
+          <option value="auto">AUTO (ADAPTATIVO · MÓVIL ≤1.5x)</option>
+          <option value="low">BAJA (~0.65x RENDIMIENTO)</option>
+          <option value="medium">MEDIA (1.0x ESTÁNDAR)</option>
+          <option value="high">ALTA (1.5x HD)</option>
+          <option value="native">NATIVA (100% PANTALLA)</option>
+        </select>
+      </label>
+
+      <label class="pb-sv-row">
+        <span>SOMBRAS DE LINTERNA</span>
+        <select id="pb-sv-shd">
+          <option value="off">APAGADAS</option>
+          <option value="medium">MEDIAS (1024 PCF SUAVE)</option>
+          <option value="high">ALTAS (2048 PCF SUAVE)</option>
+        </select>
+      </label>
+
+      <label class="pb-sv-row">
+        <span>CALIDAD PBR Y LUCES DINÁMICAS</span>
+        <select id="pb-sv-mat">
+          <option value="basic">BÁSICA (LAMBERT RÁPIDO)</option>
+          <option value="full">COMPLETA (PBR BUMP/ROUGH + LUCES)</option>
+        </select>
+      </label>
+
+      <label class="pb-sv-row pb-sv-span-2">
+        <span>DENSIDAD DE PARTÍCULAS</span>
+        <select id="pb-sv-prt">
+          <option value="low">BAJA</option>
+          <option value="normal">NORMAL</option>
+          <option value="high">ALTA</option>
+        </select>
+      </label>
+    </div>
+
+    <div class="pb-sv-sec">AUDIO Y CONTROLES TÁCTICOS</div>
     <div class="pb-sv-grid">
       <label class="pb-sv-row">
         <span>VOLUMEN MÚSICA: <b id="pb-sv-mus-val">${Math.round(s.musicVolume * 100)}%</b></span>
@@ -52,17 +112,7 @@ export function buildSettingsViewElement(opts: SettingsViewOptions): HTMLDivElem
         <input id="pb-sv-ts" type="range" min="0.3" max="2.6" step="0.1" value="${s.touchSensitivity}" />
       </label>
 
-      <label class="pb-sv-row">
-        <span>ESCALA DE RESOLUCIÓN</span>
-        <select id="pb-sv-res">
-          <option value="auto">AUTO (60+ FPS ADAPTATIVO)</option>
-          <option value="high">ALTA (540p DETALLE HD)</option>
-          <option value="retro">MEDIA (380p EQUILIBRADO)</option>
-          <option value="performance">BAJA (260p MÁX. FLUIDEZ)</option>
-        </select>
-      </label>
-
-      <label class="pb-sv-row">
+      <label class="pb-sv-row pb-sv-span-2">
         <span>TAMAÑO CONTROLES TÁCTILES: <b id="pb-sv-tcs-val">${Math.round(s.touchControlsScale * 100)}%</b></span>
         <input id="pb-sv-tcs" type="range" min="75" max="130" step="5" value="${Math.round(s.touchControlsScale * 100)}" />
       </label>
@@ -92,6 +142,12 @@ export function buildSettingsViewElement(opts: SettingsViewOptions): HTMLDivElem
     <button type="button" id="pb-sv-close" class="pb-sv-close-btn pb-ui-btn">${opts.closeButtonLabel}</button>
   `;
 
+  const presetSelect = wrap.querySelector('#pb-sv-preset') as HTMLSelectElement;
+  const dprSelect = wrap.querySelector('#pb-sv-dpr') as HTMLSelectElement;
+  const shdSelect = wrap.querySelector('#pb-sv-shd') as HTMLSelectElement;
+  const matSelect = wrap.querySelector('#pb-sv-mat') as HTMLSelectElement;
+  const prtSelect = wrap.querySelector('#pb-sv-prt') as HTMLSelectElement;
+
   const musInput = wrap.querySelector('#pb-sv-mus') as HTMLInputElement;
   const musVal = wrap.querySelector('#pb-sv-mus-val') as HTMLElement;
   const sfxInput = wrap.querySelector('#pb-sv-sfx') as HTMLInputElement;
@@ -100,7 +156,6 @@ export function buildSettingsViewElement(opts: SettingsViewOptions): HTMLDivElem
   const msVal = wrap.querySelector('#pb-sv-ms-val') as HTMLElement;
   const tsInput = wrap.querySelector('#pb-sv-ts') as HTMLInputElement;
   const tsVal = wrap.querySelector('#pb-sv-ts-val') as HTMLElement;
-  const resSelect = wrap.querySelector('#pb-sv-res') as HTMLSelectElement;
   const tcsInput = wrap.querySelector('#pb-sv-tcs') as HTMLInputElement;
   const tcsVal = wrap.querySelector('#pb-sv-tcs-val') as HTMLElement;
   const invYBtn = wrap.querySelector('#pb-sv-invy') as HTMLButtonElement;
@@ -108,7 +163,49 @@ export function buildSettingsViewElement(opts: SettingsViewOptions): HTMLDivElem
   const crtBtn = wrap.querySelector('#pb-sv-crt') as HTMLButtonElement;
   const closeBtn = wrap.querySelector('#pb-sv-close') as HTMLButtonElement;
 
-  resSelect.value = s.resolutionScaleMode;
+  presetSelect.value = s.graphicsPreset;
+  dprSelect.value = s.pixelRatioMode;
+  shdSelect.value = s.flashlightShadows;
+  matSelect.value = s.materialQuality;
+  prtSelect.value = s.particleDensity;
+
+  presetSelect.addEventListener('change', () => {
+    opts.sound.playUiClick();
+    const fields = resolveGraphicsPresetFields(presetSelect.value as GraphicsPreset);
+    dprSelect.value = fields.pixelRatioMode;
+    shdSelect.value = fields.flashlightShadows;
+    matSelect.value = fields.materialQuality;
+    prtSelect.value = fields.particleDensity;
+    opts.gameLoop.applyGraphicsSettings(fields);
+  });
+
+  dprSelect.addEventListener('change', () => {
+    opts.sound.playUiClick();
+    opts.gameLoop.applyGraphicsSettings({
+      pixelRatioMode: dprSelect.value as PixelRatioScaleMode
+    });
+  });
+
+  shdSelect.addEventListener('change', () => {
+    opts.sound.playUiClick();
+    opts.gameLoop.applyGraphicsSettings({
+      flashlightShadows: shdSelect.value as FlashlightShadowMode
+    });
+  });
+
+  matSelect.addEventListener('change', () => {
+    opts.sound.playUiClick();
+    opts.gameLoop.applyGraphicsSettings({
+      materialQuality: matSelect.value as MaterialLightQuality
+    });
+  });
+
+  prtSelect.addEventListener('change', () => {
+    opts.sound.playUiClick();
+    opts.gameLoop.applyGraphicsSettings({
+      particleDensity: prtSelect.value as ParticleDensityMode
+    });
+  });
 
   musInput.addEventListener('input', () => {
     const v = parseInt(musInput.value, 10) / 100;
@@ -137,11 +234,6 @@ export function buildSettingsViewElement(opts: SettingsViewOptions): HTMLDivElem
     const v = parseFloat(tsInput.value);
     tsVal.textContent = `${v.toFixed(1)}x`;
     opts.input.updateSettings({ touchSensitivity: v });
-  });
-
-  resSelect.addEventListener('change', () => {
-    opts.sound.playUiClick();
-    opts.gameLoop.setResolutionMode(resSelect.value as ResolutionMode);
   });
 
   tcsInput.addEventListener('input', () => {
@@ -208,17 +300,17 @@ function injectSettingsViewStyles(): void {
   style.id = 'pb-settings-view-styles';
   style.textContent = `
     .pb-settings-view {
-      width: min(460px, 92vw);
-      max-height: calc(100dvh - 32px);
+      width: min(510px, 94vw);
+      max-height: calc(100dvh - 28px);
       overflow-y: auto;
-      padding: 16px 18px;
+      padding: 15px 18px;
       background: rgba(13, 10, 19, 0.96);
       border: 1.5px solid rgba(240, 178, 84, 0.72);
       border-radius: 6px;
       box-shadow: 0 16px 44px rgba(0, 0, 0, 0.9);
       display: flex;
       flex-direction: column;
-      gap: 11px;
+      gap: 9px;
       color: #ede4d6;
       pointer-events: auto;
     }
@@ -228,17 +320,32 @@ function injectSettingsViewStyles(): void {
       letter-spacing: 1.2px;
       color: #f0b254;
       border-bottom: 1px solid rgba(240, 178, 84, 0.28);
-      padding-bottom: 7px;
+      padding-bottom: 6px;
       text-align: center;
+    }
+    .pb-sv-sec {
+      font-size: 10px;
+      font-weight: 800;
+      letter-spacing: 1.1px;
+      color: #f0b254;
+      opacity: 0.9;
+      margin-top: 2px;
+      padding-left: 2px;
     }
     .pb-sv-grid {
       display: grid;
       grid-template-columns: repeat(2, 1fr);
-      gap: 10px 12px;
+      gap: 9px 12px;
+    }
+    .pb-sv-span-2 {
+      grid-column: span 2;
     }
     @media (max-width: 520px) {
       .pb-sv-grid {
         grid-template-columns: 1fr;
+      }
+      .pb-sv-span-2 {
+        grid-column: span 1;
       }
     }
     .pb-sv-row {

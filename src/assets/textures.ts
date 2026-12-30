@@ -2166,7 +2166,9 @@ function generateFloorStone(isLE: boolean): TextureFrame {
 }
 
 /**
- * 14. CEIL_TECH: Oppressive Soot-Stained Steel I-Beams & Caged Grimy Fluorescent Fixture
+ * 14. CEIL_TECH: Oppressive Soot-Stained Steel I-Beams & Recessed Corrugated Decking
+ * Pure dark industrial overhead plating without baked/painted white lamp rectangles
+ * (illumination now originates exclusively from real 3D ceiling luminaires).
  */
 function generateCeilTech(isLE: boolean): TextureFrame {
   const p = new PixelPainter(isLE);
@@ -2175,72 +2177,98 @@ function generateCeilTech(isLE: boolean): TextureFrame {
     for (let x = 0; x < TEX_SIZE; x++) {
       const mGrain = metalMicroGrain(x, y, 1616);
       const soot = tileFbm(x, y, 22, 1637);
-      let r = 34 + mGrain * 8 - soot * 10;
-      let g = 37 + mGrain * 8 - soot * 10;
-      let b = 40 + mGrain * 9 - soot * 9;
-      let emit = 0;
-      let spec = 68;
+      const rust = tileFbm(x, y, 15, 1663);
 
-      // Perimeter heavy structural I-beam trusses
-      if (x < 9 || x >= 119 || y < 9 || y >= 119) {
-        r = 22 + mGrain * 6;
-        g = 24 + mGrain * 6;
-        b = 27 + mGrain * 6;
-        if (x === 9 || y === 9) {
+      let r = 30 + mGrain * 8 - soot * 9;
+      let g = 33 + mGrain * 8 - soot * 9;
+      let b = 36 + mGrain * 9 - soot * 8;
+      let spec = 64;
+
+      if (rust > 0.62) {
+        const rt = clamp01((rust - 0.62) * 2.5);
+        r = r * (1 - rt) + 58 * rt;
+        g = g * (1 - rt) + 31 * rt;
+        b = b * (1 - rt) + 20 * rt;
+        spec *= 1 - rt * 0.65;
+      }
+
+      const inOuterBeam = x < 9 || x >= 119 || y < 9 || y >= 119;
+      const inCrossBeam = (x >= 60 && x <= 67) || (y >= 61 && y <= 66);
+
+      if (inOuterBeam || inCrossBeam) {
+        // Heavy structural steel I-beam flanges & cross-ribs
+        r = 21 + mGrain * 6 - soot * 5;
+        g = 23 + mGrain * 6 - soot * 5;
+        b = 26 + mGrain * 7 - soot * 4;
+        spec = 88;
+
+        const isBevelHi =
+          x === 9 || x === 68 || y === 9 || y === 67 || x === 1 || y === 1;
+        const isBevelSh =
+          x === 8 || x === 59 || x === 118 || y === 8 || y === 60 || y === 118;
+        const isGroove = x === 0 || x === 63 || x === 64 || y === 0 || y === 63;
+
+        if (isGroove) {
+          r = 10;
+          g = 11;
+          b = 13;
+          spec = 14;
+        } else if (isBevelHi) {
           r += 14;
           g += 15;
-          b += 16;
-          spec = 135;
-        }
-      } else if (x >= 44 && x <= 83 && y >= 34 && y <= 93) {
-        // Recessed caged overhead fluorescent light trough
-        const frame = x <= 46 || x >= 81 || y <= 36 || y >= 91;
-        const wireCage = (y - 36) % 9 === 0 || x === 63 || x === 64;
-        if (frame || wireCage) {
-          r = 20;
-          g = 22;
-          b = 25;
-          emit = wireCage && !frame ? 35 : 0;
-          spec = 120;
-        } else {
-          // Twin aged fluorescent tubes darkened by dust/ballast soot near top & bottom ends
-          const tubeDist = Math.min(Math.abs(x - 55), Math.abs(x - 72));
-          const tubeGlow = clamp01(1 - tubeDist / 8.5);
-          const endSoot = Math.sin(clamp01((y - 37) / 54) * Math.PI);
-          const age = (0.42 + 0.58 * Math.pow(endSoot, 0.6)) * (0.82 + (1 - soot) * 0.18);
-
-          r = (115 + tubeGlow * 72) * age;
-          g = (122 + tubeGlow * 76) * age;
-          b = (126 + tubeGlow * 78) * age;
-          emit = ((118 + tubeGlow * 88) * age) | 0;
-          spec = 165;
+          b += 17;
+          spec = 152;
+        } else if (isBevelSh) {
+          r *= 0.56;
+          g *= 0.56;
+          b *= 0.58;
+          spec = 26;
         }
       } else {
-        // Corrugated dark sub-ceiling decking + AO
+        // Corrugated dark sub-ceiling acoustic/steel decking inside the 4 recessed bays
         const rib = y & 15;
         if (rib === 0 || rib === 1) {
-          r *= 0.52;
-          g *= 0.52;
-          b *= 0.55;
+          r *= 0.5;
+          g *= 0.5;
+          b *= 0.53;
+          spec = 22;
         } else if (rib === 2) {
-          r += 10;
-          g += 11;
-          b += 12;
-          spec = 110;
+          r += 9;
+          g += 10;
+          b += 11;
+          spec = 116;
+        } else if (rib === 15) {
+          r *= 0.72;
+          g *= 0.72;
+          b *= 0.74;
         }
-        const ao =
-          seamAO(x - 9, 8, 0.5) *
-          seamAO(118 - x, 8, 0.5) *
-          seamAO(y - 9, 8, 0.5) *
-          seamAO(118 - y, 8, 0.5);
+
+        const dBayEdge = Math.min(
+          x - 9,
+          118 - x,
+          Math.abs(x - 60),
+          Math.abs(x - 67),
+          y - 9,
+          118 - y,
+          Math.abs(y - 61),
+          Math.abs(y - 66)
+        );
+        const ao = seamAO(dBayEdge, 8, 0.52);
         r *= ao;
         g *= ao;
         b *= ao;
       }
 
-      p.setPixel(x, y, r, g, b, emit, 2.5, spec);
+      p.setPixel(x, y, r, g, b, 0, 2.5, spec);
     }
   }
+
+  for (const rx of [4, 55, 71, 122]) {
+    for (const ry of [4, 56, 70, 122]) {
+      p.drawRivet(rx, ry, 0, rx * 11 + ry);
+    }
+  }
+
   return p.buildFrame();
 }
 

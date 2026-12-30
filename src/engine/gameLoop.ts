@@ -2,7 +2,10 @@ import { FirstPersonWeaponRenderer } from '../assets/weaponSprites';
 import { ProceduralSoundEngine } from '../audio/soundEngine';
 import { CombatManager } from '../combat/combatManager';
 import { EnemyManager } from '../entities/enemyManager';
-import { InputManager } from '../input/inputManager';
+import {
+  InputManager,
+  mapPixelRatioToLegacyResolutionMode
+} from '../input/inputManager';
 import {
   CampaignManager,
   CampaignVictorySummary,
@@ -11,9 +14,11 @@ import {
 import { BossCinematicDirector } from '../story/bossCinematic';
 import { MateoRadioDirector, RadioTransmission } from '../story/radioStory';
 import {
+  ControlSettings,
   DifficultyLevel,
   InteractionFocus,
   LevelMap,
+  PixelRatioScaleMode,
   RenderTelemetry,
   ResolutionMode,
   TerminalLog,
@@ -22,16 +27,8 @@ import {
 import { DIFFICULTY_PROFILES, SavedCampaignState, SaveSystem } from '../ui/saveSystem';
 import { AutomapOverlay } from './automapRenderer';
 import { Player } from './player';
-import { Raycaster } from './raycaster';
+import { ThreeRenderer } from './threeRenderer';
 import { World } from './world';
-
-const SHORT_AXIS_TARGETS: Record<Exclude<ResolutionMode, 'auto'>, number> = {
-  high: 540,
-  retro: 380,
-  performance: 260
-};
-
-const AUTO_BASE_SHORT_AXIS = 400;
 
 export interface GameLoopCallbacks {
   onTelemetry?: (telemetry: RenderTelemetry) => void;
@@ -62,7 +59,7 @@ export class GameLoop {
   private readonly player: Player;
   private readonly enemies: EnemyManager;
   private readonly combat: CombatManager;
-  private readonly raycaster: Raycaster;
+  private readonly renderer: ThreeRenderer;
   private readonly weaponRenderer: FirstPersonWeaponRenderer;
   private readonly automap: AutomapOverlay;
   private readonly input: InputManager;
@@ -99,7 +96,7 @@ export class GameLoop {
     player: Player,
     enemies: EnemyManager,
     combat: CombatManager,
-    raycaster: Raycaster,
+    renderer: ThreeRenderer,
     weaponRenderer: FirstPersonWeaponRenderer,
     automap: AutomapOverlay,
     input: InputManager,
@@ -112,15 +109,25 @@ export class GameLoop {
     this.player = player;
     this.enemies = enemies;
     this.combat = combat;
-    this.raycaster = raycaster;
+    this.renderer = renderer;
     this.weaponRenderer = weaponRenderer;
     this.automap = automap;
     this.input = input;
     this.sound = sound;
     this.callbacks = callbacks;
-    this.resolutionMode = input.getSettings().resolutionScaleMode;
+    const initSettings = input.getSettings();
+    this.resolutionMode = initSettings.resolutionScaleMode;
     this.difficulty = SaveSystem.getPreferredDifficulty();
     this.applyDifficultyProfile(this.difficulty);
+
+    this.input.onSettingsChange((settings) => {
+      this.resolutionMode = settings.resolutionScaleMode;
+      this.renderer.applyGraphicsSettings(settings);
+      this.applyViewportResolution();
+      if (this.running && this.paused && !this.bossCinematic.isActive()) {
+        this.renderPausedPreviewFrame();
+      }
+    });
 
     this.bossCinematic = new BossCinematicDirector(
       canvas.parentElement ?? document.body,
@@ -567,12 +574,59 @@ export class GameLoop {
   setResolutionMode(mode: ResolutionMode): void {
     this.resolutionMode = mode;
     this.autoScale = 1.0;
-    this.input.updateSettings({ resolutionScaleMode: mode });
-    this.applyViewportResolution();
+    const pixelRatioMode: PixelRatioScaleMode =
+      mode === 'performance'
+        ? 'low'
+        : mode === 'retro'
+          ? 'medium'
+          : mode === 'high'
+            ? 'high'
+            : 'auto';
+    this.input.updateSettings({
+      resolutionScaleMode: mode,
+      pixelRatioMode
+    });
   }
 
   getResolutionMode(): ResolutionMode {
     return this.resolutionMode;
+  }
+
+  /** Applies one or more 3D graphics settings live without restarting gameplay */
+  applyGraphicsSettings(partial: Partial<ControlSettings>): void {
+    const merged: Partial<ControlSettings> = { ...partial };
+    if (partial.pixelRatioMode) {
+      merged.resolutionScaleMode = mapPixelRatioToLegacyResolutionMode(partial.pixelRatioMode);
+      if (partial.pixelRatioMode === 'auto') {
+        this.autoScale = 1.0;
+      }
+    }
+    this.input.updateSettings(merged);
+  }
+
+  private renderPausedPreviewFrame(): void {
+    this.renderer.render(
+      this.world,
+      this.player.state,
+      this.elapsedSeconds,
+      this.combat.getBillboards(),
+      this.combat.particles.pool,
+      this.combat.getDynamicLights(),
+      this.combat.bossHudInfo.ambientBias,
+      this.combat.screenFx.flashlightPower,
+      this.combat.particles.getActiveCount() > 0
+    );
+
+    if (this.combat.weaponState.switchOffset < 0.99) {
+      this.weaponRenderer.render(
+        this.renderer.getContext(),
+        this.renderer.getWidth(),
+        this.renderer.getHeight(),
+        this.player.state,
+        this.combat.weaponState,
+        this.elapsedSeconds
+      );
+    }
   }
 
   private syncSectorMusic(): void {
@@ -645,7 +699,7 @@ export class GameLoop {
         this.combat.refreshCinematicRenderQueues(this.elapsedSeconds, showEnemies);
         this.combat.weaponState.switchOffset = this.bossCinematic.getWeaponSwitchOffset();
 
-        this.raycaster.render(
+        this.renderer.render(
           this.world,
           this.player.state,
           this.elapsedSeconds,
@@ -659,9 +713,9 @@ export class GameLoop {
 
         if (this.combat.weaponState.switchOffset < 0.99) {
           this.weaponRenderer.render(
-            this.raycaster.getContext(),
-            this.raycaster.getWidth(),
-            this.raycaster.getHeight(),
+            this.renderer.getContext(),
+            this.renderer.getWidth(),
+            this.renderer.getHeight(),
             this.player.state,
             this.combat.weaponState,
             this.elapsedSeconds
@@ -812,8 +866,8 @@ export class GameLoop {
       !this.combat.getDevFlags().godMode
     );
 
-    // 7. Render 2.5D raycasted scene + tactical flashlight + damaged lights + Boss Phase 3 Fury bias
-    this.raycaster.render(
+    // 7. Render real-time 3D WebGL scene + tactical spotlight shadows + dynamic lights + Boss Phase 3 Fury bias
+    this.renderer.render(
       this.world,
       this.player.state,
       this.elapsedSeconds,
@@ -825,12 +879,12 @@ export class GameLoop {
       this.combat.particles.getActiveCount() > 0
     );
 
-    // 8. Render crisp procedural first-person weapon viewmodel
+    // 8. Render crisp procedural first-person weapon viewmodel onto 2D overlay bridge
     if (this.combat.weaponState.switchOffset < 0.99) {
       this.weaponRenderer.render(
-        this.raycaster.getContext(),
-        this.raycaster.getWidth(),
-        this.raycaster.getHeight(),
+        this.renderer.getContext(),
+        this.renderer.getWidth(),
+        this.renderer.getHeight(),
         this.player.state,
         this.combat.weaponState,
         this.elapsedSeconds
@@ -915,17 +969,18 @@ export class GameLoop {
     this.frameCounter++;
     this.fpsAccumTime += rawDtMs;
 
-    if (this.resolutionMode === 'auto') {
+    const autoPixelRatio = this.input.getSettings().pixelRatioMode === 'auto';
+    if (autoPixelRatio) {
       if (this.cooldownFrames > 0) {
         this.cooldownFrames--;
-      } else if (this.smoothFrameMs > 18.2 && this.autoScale > 0.65) {
-        this.autoScale = Math.max(0.65, +(this.autoScale - 0.1).toFixed(2));
-        this.applyViewportResolution();
-        this.cooldownFrames = 45;
-      } else if (this.smoothFrameMs < 14.8 && workMs < 8.2 && this.autoScale < 1.35) {
-        this.autoScale = Math.min(1.35, +(this.autoScale + 0.08).toFixed(2));
-        this.applyViewportResolution();
-        this.cooldownFrames = 90;
+      } else if (this.smoothFrameMs > 18.5 && this.autoScale > 0.65) {
+        this.autoScale = Math.max(0.65, +(this.autoScale - 0.08).toFixed(2));
+        this.renderer.setAutoResolutionScale(this.autoScale);
+        this.cooldownFrames = 50;
+      } else if (this.smoothFrameMs < 14.8 && workMs < 8.5 && this.autoScale < 1.15) {
+        this.autoScale = Math.min(1.15, +(this.autoScale + 0.06).toFixed(2));
+        this.renderer.setAutoResolutionScale(this.autoScale);
+        this.cooldownFrames = 95;
       }
     }
 
@@ -937,8 +992,8 @@ export class GameLoop {
       this.callbacks.onTelemetry?.({
         fps: this.currentFps,
         frameTimeMs: this.smoothFrameMs,
-        internalWidth: this.raycaster.getWidth(),
-        internalHeight: this.raycaster.getHeight(),
+        internalWidth: this.renderer.getRenderWidth(),
+        internalHeight: this.renderer.getRenderHeight(),
         resolutionScale: this.autoScale,
         resolutionMode: this.resolutionMode,
         zoneName: this.world.getZoneName(this.player.state.x, this.player.state.y),
@@ -950,38 +1005,9 @@ export class GameLoop {
 
   private applyViewportResolution(): void {
     const rect = this.canvas.getBoundingClientRect();
-    const cssW = Math.max(120, rect.width || window.innerWidth);
-    const cssH = Math.max(120, rect.height || window.innerHeight);
-    const aspect = cssW / cssH;
-
-    const targetShortAxis =
-      this.resolutionMode === 'auto'
-        ? Math.round(AUTO_BASE_SHORT_AXIS * this.autoScale)
-        : SHORT_AXIS_TARGETS[this.resolutionMode];
-
-    let internalW: number;
-    let internalH: number;
-
-    if (aspect >= 1) {
-      internalH = targetShortAxis;
-      internalW = targetShortAxis * aspect;
-    } else {
-      internalW = targetShortAxis;
-      internalH = targetShortAxis / aspect;
-    }
-
-    // Preserve exact viewport aspect ratio on 20:9 / 21:9 phones & ultrawide monitors so crosshair/headshots never drift
-    const maxAxis = 1280;
-    const longest = Math.max(internalW, internalH);
-    if (longest > maxAxis) {
-      const clampScale = maxAxis / longest;
-      internalW *= clampScale;
-      internalH *= clampScale;
-    }
-
-    internalW = Math.max(120, Math.round(internalW) & ~1);
-    internalH = Math.max(120, Math.round(internalH) & ~1);
-
-    this.raycaster.resize(internalW, internalH);
+    const cssW = Math.max(120, Math.round(rect.width || window.innerWidth));
+    const cssH = Math.max(120, Math.round(rect.height || window.innerHeight));
+    this.renderer.setAutoResolutionScale(this.autoScale);
+    this.renderer.resize(cssW, cssH);
   }
 }

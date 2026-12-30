@@ -7,7 +7,7 @@ import { DevModeController } from './debug/devMode';
 import { AutomapOverlay } from './engine/automapRenderer';
 import { GameLoop } from './engine/gameLoop';
 import { Player } from './engine/player';
-import { Raycaster } from './engine/raycaster';
+import { ThreeRenderer } from './engine/threeRenderer';
 import { World } from './engine/world';
 import { EnemyManager } from './entities/enemyManager';
 import { InputManager } from './input/inputManager';
@@ -86,7 +86,7 @@ function bootstrapPhobosBreach(): void {
   );
   combat.setSoundEngine(soundEngine);
 
-  const raycaster = new Raycaster(canvas, textureBank, spriteBank);
+  const renderer = new ThreeRenderer(canvas, textureBank, spriteBank, initialSettings);
   const automap = new AutomapOverlay(appContainer);
 
   // 4. Wire GameLoop, Modernized Classic HUD, Pause Menu, Main Menu & Developer Mode
@@ -186,7 +186,7 @@ function bootstrapPhobosBreach(): void {
     player,
     enemies,
     combat,
-    raycaster,
+    renderer,
     weaponRenderer,
     automap,
     inputManager,
