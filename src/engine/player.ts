@@ -1,10 +1,10 @@
 import { InputSnapshot, PlayerState, WeaponId } from '../types';
 import { MAX_STEP_HEIGHT, PLAYER_BODY_HEIGHT, World } from './world';
 
-const WALK_SPEED = 3.85;
-const SPRINT_SPEED = 6.15;
-const ACCELERATION = 22.0;
-const FRICTION = 13.5;
+const WALK_SPEED = 2.72;
+const SPRINT_SPEED = 4.24;
+const ACCELERATION = 17.2;
+const FRICTION = 12.0;
 const GRAVITY = 15.8;
 const PLAYER_RADIUS = 0.27;
 const BASE_EYE_Z = 0.5;
@@ -249,25 +249,26 @@ export class Player {
       if (Math.abs(s.viewZOffset) < 0.0005) s.viewZOffset = 0;
     }
 
-    // 5. Head-bob & dynamic sprint FOV feedback
+    // 5. Heavy tactical survival-horror head-bob, boot cadence & restrained sprint FOV
     const groundSpeed = Math.hypot(s.velX, s.velY);
     const isGrounded = Math.abs(s.vz) < 0.05;
-    if (groundSpeed > 0.22 && isGrounded) {
-      const freq = s.isSprinting ? 13.6 : 9.8;
+    if (groundSpeed > 0.16 && isGrounded) {
+      const freq = s.isSprinting ? 10.1 : 7.0;
       s.bobPhase = (s.bobPhase + dt * freq) % (Math.PI * 2);
-      const targetAmp =
-        Math.min(1, groundSpeed / WALK_SPEED) * (s.isSprinting ? 0.044 : 0.028);
-      s.bobAmplitude += (targetAmp - s.bobAmplitude) * Math.min(1, dt * 14);
+      const stepWave = Math.min(1, groundSpeed / WALK_SPEED);
+      const targetAmp = stepWave * (s.isSprinting ? 0.048 : 0.033);
+      s.bobAmplitude += (targetAmp - s.bobAmplitude) * Math.min(1, dt * 11.5);
     } else {
-      s.bobAmplitude *= Math.max(0, 1 - dt * 12);
+      s.bobAmplitude *= Math.max(0, 1 - dt * 10.5);
       if (s.bobAmplitude < 0.0005) s.bobAmplitude = 0;
     }
 
-    const rawEyeZ = s.z + BASE_EYE_Z + s.viewZOffset + Math.sin(s.bobPhase) * s.bobAmplitude;
+    const stepDip = Math.sin(s.bobPhase) * s.bobAmplitude - Math.pow(Math.abs(Math.cos(s.bobPhase * 0.5)), 3) * (s.bobAmplitude * 0.18);
+    const rawEyeZ = s.z + BASE_EYE_Z + s.viewZOffset + stepDip;
     s.eyeZ = Math.max(s.z + 0.14, Math.min(ceilLimitZ - 0.1, rawEyeZ));
 
-    const targetFovBoost = s.isSprinting && groundSpeed > WALK_SPEED * 0.85 ? 0.065 : 0;
-    s.fovBoost += (targetFovBoost - s.fovBoost) * Math.min(1, dt * 10);
+    const targetFovBoost = s.isSprinting && groundSpeed > WALK_SPEED * 0.85 ? 0.046 : 0;
+    s.fovBoost += (targetFovBoost - s.fovBoost) * Math.min(1, dt * 8.5);
 
     s.muzzleFlash = Math.max(0, s.muzzleFlash - dt * 11.0);
   }

@@ -85,6 +85,22 @@ export class EnemyManager {
 
   setDifficulty(profile: DifficultyProfile): void {
     this.difficulty = profile;
+    for (let i = 0; i < this.enemies.length; i++) {
+      const e = this.enemies[i];
+      if (e.aiState === 'DEAD') continue;
+      const newMax = this.computeScaledMaxHp(e.archetype);
+      const ratio = e.maxHp > 0 ? e.hp / e.maxHp : 1;
+      e.maxHp = newMax;
+      e.hp = Math.max(1, Math.round(newMax * ratio));
+    }
+  }
+
+  private computeScaledMaxHp(archetype: EnemyArchetype): number {
+    const spec = ENEMY_SPECS[archetype];
+    const hpMult = this.difficulty.enemyHealthMult ?? 1.0;
+    const bossNightmareBoost =
+      archetype === 'overlord' && this.difficulty.id === 'nightmare' ? 1.12 : 1.0;
+    return Math.max(10, Math.round(spec.maxHp * hpMult * bossNightmareBoost));
   }
 
   setSoundEngine(sound: ProceduralSoundEngine): void {
@@ -134,6 +150,7 @@ export class EnemyManager {
   ): EnemyEntity {
     const id = this.nextId++;
     const spec = ENEMY_SPECS[archetype];
+    const scaledMaxHp = this.computeScaledMaxHp(archetype);
     const entity: EnemyEntity = {
       id,
       archetype,
@@ -145,8 +162,8 @@ export class EnemyManager {
       velX: 0,
       velY: 0,
       angle,
-      hp: spec.maxHp,
-      maxHp: spec.maxHp,
+      hp: scaledMaxHp,
+      maxHp: scaledMaxHp,
       radius: spec.radius,
       aiState: 'IDLE',
       stateTimer: 0,
@@ -237,10 +254,13 @@ export class EnemyManager {
       const dSq = dx * dx + dy * dy;
       if (dSq > rSq) continue;
 
-      // Never wake enemies locked behind closed doors unless line-of-sight is open!
-      if (this.hasLineOfSight(srcX, srcY, e.x, e.y, world)) {
+      // Never wake enemies locked behind closed doors unless line-of-sight or open-corner earshot is clear!
+      const canHear =
+        this.hasLineOfSight(srcX, srcY, e.x, e.y, world) ||
+        (dSq <= 74.0 && this.hasShortOpenCornerEarshot(srcX, srcY, e.x, e.y, world));
+      if (canHear) {
         e.aiState = 'ALERT';
-        e.stateTimer = 0.15 + Math.random() * 0.1;
+        e.stateTimer = 0.18 + Math.random() * 0.12;
         e.angle = Math.atan2(srcY - e.y, srcX - e.x);
         this.sound?.playEnemyAlert(
           e.archetype,
@@ -248,6 +268,35 @@ export class EnemyManager {
         );
       }
     }
+  }
+
+  /** Checks 1-corner acoustic propagation through open doorways/corridors (blocked by closed doors & walls) */
+  private hasShortOpenCornerEarshot(
+    srcX: number,
+    srcY: number,
+    dstX: number,
+    dstY: number,
+    world: World
+  ): boolean {
+    const c1x = (srcX | 0) + 0.5;
+    const c1y = (dstY | 0) + 0.5;
+    if (
+      !world.isWallOrClosedDoor(c1x | 0, c1y | 0) &&
+      this.hasLineOfSight(srcX, srcY, c1x, c1y, world) &&
+      this.hasLineOfSight(c1x, c1y, dstX, dstY, world)
+    ) {
+      return true;
+    }
+    const c2x = (dstX | 0) + 0.5;
+    const c2y = (srcY | 0) + 0.5;
+    if (
+      !world.isWallOrClosedDoor(c2x | 0, c2y | 0) &&
+      this.hasLineOfSight(srcX, srcY, c2x, c2y, world) &&
+      this.hasLineOfSight(c2x, c2y, dstX, dstY, world)
+    ) {
+      return true;
+    }
+    return false;
   }
 
   damageEnemy(
@@ -300,6 +349,15 @@ export class EnemyManager {
     if (enemy.aiState === 'IDLE') {
       enemy.aiState = 'CHASE';
       enemy.stateTimer = 0;
+      if (Math.abs(knockDirX) > 1e-4 || Math.abs(knockDirY) > 1e-4) {
+        enemy.angle = Math.atan2(-knockDirY, -knockDirX);
+      } else {
+        enemy.angle = Math.atan2(this.listenerY - enemy.y, this.listenerX - enemy.x);
+      }
+      this.sound?.playEnemyAlert(
+        enemy.archetype,
+        Math.hypot(enemy.x - this.listenerX, enemy.y - this.listenerY)
+      );
     }
 
     // Classic Infighting between different non-boss species
@@ -477,16 +535,42 @@ export class EnemyManager {
           const dx = player.x - e.x;
           const dy = player.y - e.y;
           const distSq = dx * dx + dy * dy;
-          const sightSq = e.isBoss ? 680 : 380;
 
-          if (distSq <= sightSq) {
+          // Match visual sight range to what the player can genuinely see through 3D horror fog & flashlight!
+          let maxSightDist = 10.4;
+          if (e.isBoss) {
+            maxSightDist = 17.2;
+          } else {
+            const map = world.map;
+            const eGx = Math.max(0, Math.min(map.width - 1, e.x | 0));
+            const eGy = Math.max(0, Math.min(map.height - 1, e.y | 0));
+            const pGx = Math.max(0, Math.min(map.width - 1, player.x | 0));
+            const pGy = Math.max(0, Math.min(map.height - 1, player.y | 0));
+            const eLight = map.lightGrid[(eGy << map.widthShift) + eGx];
+            const pLight = map.lightGrid[(pGy << map.widthShift) + pGx];
+
+            // Check if player's tactical flashlight cone is shining directly toward this enemy
+            const invDist = distSq > 1e-6 ? 1 / Math.sqrt(distSq) : 0;
+            const playerAimDot = (-dx * Math.cos(player.angle) - dy * Math.sin(player.angle)) * invDist;
+            const inFlashlightBeam = playerAimDot >= 0.78 && distSq <= 125.44; // <= 11.2m
+
+            if (inFlashlightBeam) {
+              maxSightDist = 11.2;
+            } else if (Math.max(eLight, pLight) < 11) {
+              maxSightDist = 8.4;
+            } else {
+              maxSightDist = 10.4;
+            }
+          }
+
+          if (distSq <= maxSightDist * maxSightDist) {
             const toPlayerAngle = Math.atan2(dy, dx);
             const angleDiff = Math.abs(this.normalizeAngle(toPlayerAngle - e.angle));
-            if (e.isBoss || distSq < 9.0 || angleDiff < 1.85) {
+            if (e.isBoss || distSq < 4.41 || angleDiff < 1.38) {
               const myEyeZ = e.zOffset + spec.scale * 0.72;
               if (this.hasLineOfSight(e.x, e.y, player.x, player.y, world, myEyeZ, player.eyeZ)) {
                 e.aiState = 'ALERT';
-                e.stateTimer = e.isBoss ? 0.28 : 0.18;
+                e.stateTimer = e.isBoss ? 0.32 : 0.24;
                 e.angle = toPlayerAngle;
                 this.sound?.playEnemyAlert(e.archetype, Math.sqrt(distSq));
               }
@@ -598,10 +682,10 @@ export class EnemyManager {
 
       let moveAngle = this.steerAroundCorners(e, angleToTarget, world);
       if (e.isBoss && dist > 4.5) {
-        // Boss patrols majestically left/right across the throne arena!
-        moveAngle += Math.sin(elapsedSeconds * 1.35 + e.aiSeed) * 0.62;
+        // Boss stalks deliberately left/right across the throne arena!
+        moveAngle += Math.sin(elapsedSeconds * 0.95 + e.aiSeed) * 0.48;
       } else if (e.archetype !== 'demon' && dist > 2.6) {
-        moveAngle += Math.sin(elapsedSeconds * 2.1 + e.aiSeed) * 0.34;
+        moveAngle += Math.sin(elapsedSeconds * 1.38 + e.aiSeed) * 0.25;
       }
 
       const speedMult = e.archetype === 'trooper' && dist < 2.3 ? 0.35 : 1.0;
@@ -897,7 +981,8 @@ export class EnemyManager {
     callbacks: EnemyAttackCallbacks
   ): void {
     const dmgMult = this.difficulty.enemyDamageMult;
-    const projSpeedMult = 0.92 + 0.08 * this.difficulty.enemySpeedMult;
+    // Keep enemy projectiles deliberately slow and readable across dark 3D corridors (including on Nightmare)
+    const projSpeedMult = this.difficulty.id === 'recruit' ? 0.94 : 1.0;
     const distToListener = Math.hypot(e.x - this.listenerX, e.y - this.listenerY);
 
     const targetZ =
@@ -934,7 +1019,7 @@ export class EnemyManager {
           e,
           'imp_fireball',
           angleToTarget,
-          8.2 * projSpeedMult,
+          4.85 * projSpeedMult,
           rangedDmg
         );
         break;
@@ -944,18 +1029,18 @@ export class EnemyManager {
           e,
           'spectre_orb',
           angleToTarget,
-          9.8 * projSpeedMult,
+          5.65 * projSpeedMult,
           rangedDmg
         );
         break;
       }
       case 'hellknight': {
-        for (const offset of [-0.13, 0, 0.13]) {
+        for (const offset of [-0.14, 0, 0.14]) {
           callbacks.onEnemyProjectile(
             e,
             'hell_bolt',
             angleToTarget + offset,
-            10.6 * projSpeedMult,
+            6.15 * projSpeedMult,
             rangedDmg
           );
         }

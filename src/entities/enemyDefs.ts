@@ -12,20 +12,20 @@ export const ENEMY_SPECS: Record<EnemyArchetype, EnemyArchetypeSpec> = {
     archetype: 'trooper',
     displayName: 'SOLDADO POSEÍDO',
     spriteBlockIndex: 0,
-    maxHp: 45,
-    speed: 2.05,
+    maxHp: 78,
+    speed: 1.34,
     radius: 0.28,
     scale: 0.82,
     floating: false,
-    painChance: 0.85,
-    painDuration: 0.25,
+    painChance: 0.78,
+    painDuration: 0.26,
     meleeRange: 0,
     meleeDamage: 0,
-    attackRange: 16.5,
-    rangedDamage: 11,
-    windupSec: 0.36,
-    recoverSec: 0.38,
-    cooldownSec: 1.2,
+    attackRange: 10.8,
+    rangedDamage: 21,
+    windupSec: 0.44,
+    recoverSec: 0.42,
+    cooldownSec: 1.35,
     bloodColor: 'red',
     dropsPickup: 'ammo_bullets'
   },
@@ -33,20 +33,20 @@ export const ENEMY_SPECS: Record<EnemyArchetype, EnemyArchetypeSpec> = {
     archetype: 'imp',
     displayName: 'DIABLILLO INFERNAL',
     spriteBlockIndex: 1,
-    maxHp: 75,
-    speed: 2.45,
+    maxHp: 132,
+    speed: 1.56,
     radius: 0.29,
     scale: 0.84,
     floating: false,
-    painChance: 0.65,
-    painDuration: 0.22,
-    meleeRange: 1.48,
-    meleeDamage: 14,
-    attackRange: 18.0,
-    rangedDamage: 16,
-    windupSec: 0.35,
-    recoverSec: 0.36,
-    cooldownSec: 1.3,
+    painChance: 0.58,
+    painDuration: 0.23,
+    meleeRange: 1.46,
+    meleeDamage: 27,
+    attackRange: 11.5,
+    rangedDamage: 30,
+    windupSec: 0.42,
+    recoverSec: 0.4,
+    cooldownSec: 1.45,
     bloodColor: 'red',
     dropsPickup: null
   },
@@ -54,20 +54,20 @@ export const ENEMY_SPECS: Record<EnemyArchetype, EnemyArchetypeSpec> = {
     archetype: 'demon',
     displayName: 'BESTIA DEMONÍACA',
     spriteBlockIndex: 2,
-    maxHp: 165,
-    speed: 4.15,
+    maxHp: 285,
+    speed: 2.68,
     radius: 0.34,
     scale: 0.86,
     floating: false,
-    painChance: 0.42,
-    painDuration: 0.18,
-    meleeRange: 1.58,
-    meleeDamage: 22,
-    attackRange: 1.58,
+    painChance: 0.38,
+    painDuration: 0.2,
+    meleeRange: 1.56,
+    meleeDamage: 42,
+    attackRange: 1.56,
     rangedDamage: 0,
-    windupSec: 0.22,
-    recoverSec: 0.28,
-    cooldownSec: 0.55,
+    windupSec: 0.28,
+    recoverSec: 0.32,
+    cooldownSec: 0.68,
     bloodColor: 'red',
     dropsPickup: null
   },
@@ -75,20 +75,20 @@ export const ENEMY_SPECS: Record<EnemyArchetype, EnemyArchetypeSpec> = {
     archetype: 'spectre',
     displayName: 'ESPECTRO FLOTANTE',
     spriteBlockIndex: 3,
-    maxHp: 250,
-    speed: 2.3,
+    maxHp: 420,
+    speed: 1.46,
     radius: 0.35,
     scale: 0.9,
     floating: true,
-    painChance: 0.32,
-    painDuration: 0.2,
-    meleeRange: 1.52,
-    meleeDamage: 18,
-    attackRange: 19.5,
-    rangedDamage: 22,
-    windupSec: 0.38,
-    recoverSec: 0.4,
-    cooldownSec: 1.4,
+    painChance: 0.28,
+    painDuration: 0.21,
+    meleeRange: 1.5,
+    meleeDamage: 34,
+    attackRange: 11.8,
+    rangedDamage: 40,
+    windupSec: 0.46,
+    recoverSec: 0.44,
+    cooldownSec: 1.55,
     bloodColor: 'violet',
     dropsPickup: null
   },
@@ -96,20 +96,20 @@ export const ENEMY_SPECS: Record<EnemyArchetype, EnemyArchetypeSpec> = {
     archetype: 'hellknight',
     displayName: 'CABALLERO INFERNAL',
     spriteBlockIndex: 4,
-    maxHp: 480,
-    speed: 2.2,
+    maxHp: 820,
+    speed: 1.38,
     radius: 0.38,
     scale: 1.0,
     floating: false,
-    painChance: 0.18,
-    painDuration: 0.17,
+    painChance: 0.16,
+    painDuration: 0.18,
     meleeRange: 1.72,
-    meleeDamage: 32,
-    attackRange: 21.5,
-    rangedDamage: 24,
-    windupSec: 0.45,
-    recoverSec: 0.45,
-    cooldownSec: 1.6,
+    meleeDamage: 58,
+    attackRange: 12.4,
+    rangedDamage: 44,
+    windupSec: 0.52,
+    recoverSec: 0.48,
+    cooldownSec: 1.72,
     bloodColor: 'green',
     dropsPickup: null
   },
@@ -117,20 +117,20 @@ export const ENEMY_SPECS: Record<EnemyArchetype, EnemyArchetypeSpec> = {
     archetype: 'overlord',
     displayName: 'OVERLORD MALAKOR',
     spriteBlockIndex: 5,
-    maxHp: 2200,
-    speed: 2.35,
+    maxHp: 8250,
+    speed: 1.48,
     radius: 0.52,
     scale: 1.68, // Colossal final boss towering over the arena
     floating: false,
-    painChance: 0.07,
+    painChance: 0.05,
     painDuration: 0.14,
-    meleeRange: 1.95,
-    meleeDamage: 38,
-    attackRange: 26.0,
-    rangedDamage: 24,
-    windupSec: 0.58,
-    recoverSec: 0.42,
-    cooldownSec: 1.55,
+    meleeRange: 1.98,
+    meleeDamage: 72,
+    attackRange: 21.5,
+    rangedDamage: 46,
+    windupSec: 0.68,
+    recoverSec: 0.48,
+    cooldownSec: 1.75,
     bloodColor: 'red',
     dropsPickup: null
   }
@@ -145,9 +145,9 @@ export type EnemyHitZone = 'head' | 'torso' | 'legs' | 'miss';
 
 /**
  * Zone damage multipliers:
- * - Head / Weakpoint: 2.2x critical damage (1.6x against Overlord Malakor)
- * - Torso: 1.0x standard damage
- * - Legs / Extremities: 0.85x reduced damage
+ * - Head / Weakpoint (or Malakor's Horned Skull & Abyssal Chest Core): 2.2x critical damage (1.85x against Overlord Malakor)
+ * - Torso: 1.0x standard damage (0.62x armored resistance on Overlord Malakor to reward weakpoint precision)
+ * - Legs / Extremities: 0.85x reduced damage (0.52x on Overlord Malakor)
  */
 export function getHitZoneDamageMultiplier(
   zone: Exclude<EnemyHitZone, 'miss'>,
@@ -155,11 +155,11 @@ export function getHitZoneDamageMultiplier(
 ): number {
   switch (zone) {
     case 'head':
-      return isBoss ? 1.6 : 2.2;
+      return isBoss ? 1.85 : 2.2;
     case 'torso':
-      return 1.0;
+      return isBoss ? 0.62 : 1.0;
     case 'legs':
-      return 0.85;
+      return isBoss ? 0.52 : 0.85;
   }
 }
 
@@ -255,12 +255,20 @@ export function classifyEnemyHitZone(
     }
 
     case 'overlord': {
-      // Colossal Overlord Malakor (scale 1.68): top ~26.5% [0.72..0.98] is horned crown & 3 blazing eyes
+      // Colossal Overlord Malakor (scale 1.68): top ~26.5% [0.72..0.98] is horned crown & 3 blazing eyes,
+      // plus central blazing abyssal chest core [0.49..0.64] acts as a secondary precision weakpoint!
       if (u < -0.02 - vPad || u > 0.99 + vPad) return 'miss';
       if (u >= 0.72) {
         if (absPerp <= 0.44 + wPad) return 'head';
         if (u <= 0.78 && absPerp <= 0.6 + wPad) return 'torso';
         return 'miss';
+      }
+      if (
+        u >= 0.49 - vPad * 0.35 &&
+        u <= 0.64 + vPad * 0.35 &&
+        absPerp <= 0.19 + wPad * 0.45
+      ) {
+        return 'head';
       }
       if (u >= 0.36) {
         return absPerp <= 0.6 + wPad ? 'torso' : 'miss';

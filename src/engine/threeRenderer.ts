@@ -52,6 +52,47 @@ const BASIC_LIGHT_BUDGET_MOBILE = 2;
 const MAX_LIGHT_CANDIDATES = 160;
 const MAX_BEACON_DOME_INSTANCES = 192;
 const MAX_LIGHT_TUBE_INSTANCES = 384;
+const MAX_DYNAMIC_TELEGRAPH_SLOTS = 28;
+const MAX_DYNAMIC_FISSURE_SLOTS = 24;
+const MAX_DYNAMIC_MONOLITH_SLOTS = 12;
+const MAX_DYNAMIC_SHOCKWAVE_SLOTS = 3;
+
+interface PooledArenaTelegraphSlot {
+  mesh: THREE.Mesh;
+  mat: THREE.MeshBasicMaterial;
+}
+
+interface PooledArenaFissureSlot {
+  root: THREE.Group;
+  wallNorth: THREE.Mesh;
+  wallSouth: THREE.Mesh;
+  wallWest: THREE.Mesh;
+  wallEast: THREE.Mesh;
+  lavaBed: THREE.Mesh;
+  heatGlow: THREE.Mesh;
+  heatGlowMat: THREE.MeshBasicMaterial;
+  slabA: THREE.Mesh;
+  slabB: THREE.Mesh;
+}
+
+interface PooledArenaMonolithSlot {
+  root: THREE.Group;
+  collarMesh: THREE.Mesh;
+  spireGroup: THREE.Group;
+  bodyMesh: THREE.Mesh;
+  veinsMesh: THREE.Mesh;
+  veinsMat: THREE.MeshBasicMaterial;
+}
+
+interface PooledArenaShockwaveSlot {
+  root: THREE.Group;
+  flameWallMesh: THREE.Mesh;
+  flameWallMat: THREE.MeshBasicMaterial;
+  coreTorusMesh: THREE.Mesh;
+  coreTorusMat: THREE.MeshBasicMaterial;
+  scorchRingMesh: THREE.Mesh;
+  scorchRingMat: THREE.MeshBasicMaterial;
+}
 
 interface ProjectileMaterialTheme {
   coreMat: THREE.MeshBasicMaterial;
@@ -1011,6 +1052,43 @@ export class ThreeRenderer {
   private readonly luminaireNodes: LuminaireFixtureNode[] = [];
   private readonly hazardLightNodes: HazardLightNode[] = [];
 
+  // Dynamic Level 4 Arena Mutation Index Punch-Out & Reusable 3D Chasm / Monolith / Shockwave Pools
+  private rockyTerrainGeo: THREE.BufferGeometry | null = null;
+  private rockyBaseIndices: Uint16Array | Uint32Array | null = null;
+  private readonly rockyCellIndexStart = new Int32Array(1024);
+  private readonly rockyCellIndexCount = new Int32Array(1024);
+  private lastSyncedMutationVersion = -1;
+
+  private readonly dynamicArenaGroup: THREE.Group;
+  private fissureCrackTex!: THREE.DataTexture;
+  private monolithRuneTex!: THREE.DataTexture;
+  private shockwaveFlameTex!: THREE.DataTexture;
+  private telegraphQuadGeo!: THREE.PlaneGeometry;
+  private fissureWallGeos!: [
+    THREE.BufferGeometry,
+    THREE.BufferGeometry,
+    THREE.BufferGeometry,
+    THREE.BufferGeometry
+  ];
+  private fissureLavaQuadGeo!: THREE.PlaneGeometry;
+  private fissureSlabAGeo!: THREE.BufferGeometry;
+  private fissureSlabBGeo!: THREE.BufferGeometry;
+  private monolithCollarGeo!: THREE.BufferGeometry;
+  private monolithSpireGeo!: THREE.BufferGeometry;
+  private monolithVeinsGeo!: THREE.BufferGeometry;
+  private shockwaveWallGeo!: THREE.CylinderGeometry;
+  private shockwaveTorusGeo!: THREE.TorusGeometry;
+  private shockwaveScorchGeo!: THREE.RingGeometry;
+
+  private readonly telegraphSlots: PooledArenaTelegraphSlot[] = [];
+  private readonly fissureSlots: PooledArenaFissureSlot[] = [];
+  private readonly monolithSlots: PooledArenaMonolithSlot[] = [];
+  private readonly shockwaveSlots: PooledArenaShockwaveSlot[] = [];
+  private activeTelegraphCount = 0;
+  private activeFissureSlotCount = 0;
+  private activeMonolithSlotCount = 0;
+  private activeShockwaveSlotCount = 0;
+
   // Instanced 3D Emissive Luminaire Domes & Fluorescent Tubes (2 draw calls total, 100% synced with lights)
   private readonly beaconDomeGeo: THREE.BufferGeometry;
   private readonly beaconDomeMat: THREE.MeshBasicMaterial;
@@ -1242,9 +1320,12 @@ export class ThreeRenderer {
     this.skyGroup.add(skyCylMesh, skyCapMesh);
     this.scene.add(this.skyGroup);
 
-    // 7. World Container Group
+    // 7. World Container Group & Dynamic 3D Arena Mutation Group (Level 4 Boss Fracture/Monoliths/Shockwaves)
     this.worldGroup = new THREE.Group();
     this.scene.add(this.worldGroup);
+    this.dynamicArenaGroup = new THREE.Group();
+    this.scene.add(this.dynamicArenaGroup);
+    this.initDynamicArena3D();
 
     // 8. Reusable 3D Billboard Entity Pool
     this.billboardGroup = new THREE.Group();
@@ -1490,8 +1571,9 @@ export class ThreeRenderer {
     // 3. Advance animated PBR textures (LAVA, ACID, PORTAL_WALL) with zero GPU re-uploads
     this.updateAnimatedTextures(elapsedSeconds);
 
-    // 4. Sync interactive exit switches & sliding 3D doors
+    // 4. Sync interactive exit switches, sliding 3D doors & real-time Level 4 arena 3D mutations
     this.updateSwitchesAndDoors(map);
+    this.updateDynamicArena3D(world, elapsedSeconds);
 
     // 5. Sync exact 3D Camera Pose, Pitch, Death Roll & Hitscan-aligned FOV
     const mapMaskX = map.width - 1;
@@ -1610,6 +1692,7 @@ export class ThreeRenderer {
 
   dispose(): void {
     this.disposeCurrentLevelGeometries();
+    this.disposeDynamicArena3D();
     this.entityModels3d.dispose();
     this.viewmodel.dispose();
 
@@ -1824,6 +1907,7 @@ export class ThreeRenderer {
       if (this.gibChunkMesh) {
         this.gibChunkMesh.material = usePbr ? this.gibChunkPbrMat : this.gibChunkBasicMat;
       }
+      this.refreshDynamicArenaMaterials(usePbr);
     }
   }
 
@@ -2453,6 +2537,12 @@ export class ThreeRenderer {
     this.beaconDomeMesh.count = 0;
     this.activeLightTubeCount = 0;
     this.lightTubeMesh.count = 0;
+    this.rockyTerrainGeo = null;
+    this.rockyBaseIndices = null;
+    this.rockyCellIndexStart.fill(0);
+    this.rockyCellIndexCount.fill(0);
+    this.lastSyncedMutationVersion = -1;
+    this.hideAllDynamicArenaSlots();
   }
 
   private computeSectorBaseLum(lightLevel: number): number {
@@ -2947,15 +3037,21 @@ export class ThreeRenderer {
     const mapH = map.height;
     const shift = map.widthShift;
     const wallGrid = map.wallGrid;
-    const floorGrid = map.floorGrid;
     const ceilGrid = map.ceilGrid;
-    const floorHGrid = map.floorHeightGrid;
     const ceilHGrid = map.ceilHeightGrid;
     const lowerWallGrid = map.lowerWallGrid;
     const upperWallGrid = map.upperWallGrid;
     const stairGrid = map.stairGrid;
     const lightGrid = map.lightGrid;
     const lightFxGrid = map.lightFxGrid;
+
+    // Build static level geometry against pristine baseline floor grids so mid-combat quality switches stay clean
+    const floorHGrid = new Float32Array(mapW * mapH);
+    const baseFloorGrid = new Uint8Array(mapW * mapH);
+    for (let i = 0, n = mapW * mapH; i < n; i++) {
+      floorHGrid[i] = world.getBaseFloorHeight(i);
+      baseFloorGrid[i] = world.getBaseFloorTexture(i);
+    }
 
     const isTransparentTex = (id: number): boolean => {
       if (id === TextureId.NONE) return false;
@@ -2996,7 +3092,7 @@ export class ThreeRenderer {
       if (!isPortalAt(gx, gy)) return false;
       const idx = (gy << shift) + gx;
       if (world.getDoorAtIndex(idx) !== undefined) return false;
-      return this.isRockyFloorTexture(floorGrid[idx]);
+      return this.isRockyFloorTexture(baseFloorGrid[idx]);
     };
 
     const isNearMapEntity = (wx: number, wz: number, minDist = 0.52): boolean => {
@@ -3369,7 +3465,7 @@ export class ThreeRenderer {
         const currFloorH = floorHGrid[idx];
         const currCeilH = ceilHGrid[idx];
         const currCeilTex = ceilGrid[idx] as TextureId;
-        const currFloorTex = (floorGrid[idx] || TextureId.FLOOR_METAL) as TextureId;
+        const currFloorTex = (baseFloorGrid[idx] || TextureId.FLOOR_METAL) as TextureId;
         const currBaseLum = computeBakedCellLum(idx);
         const currFx = lightFxGrid[idx];
         const currDoor = world.getDoorAtIndex(idx);
@@ -3396,6 +3492,7 @@ export class ThreeRenderer {
 
         // 1A. Sector Floor: Subdivided Welded 3D Polygonal Rocky Terrain OR Crisp Flat Industrial/Liquid Quad
         if (currIsRocky && currFloorTex === TextureId.FLOOR_STONE) {
+          const rockyIdxStart = rockyTerrain.indices.length;
           const uBase = gx * terrainSubdiv;
           const vBase = gy * terrainSubdiv;
           const invN = 1 / terrainSubdiv;
@@ -3435,6 +3532,10 @@ export class ThreeRenderer {
               const flipDiag = ((uBase + sx + vBase + sz) & 1) === 1;
               rockyTerrain.addSubQuadTriangles(iNW, iSW, iSE, iNE, flipDiag);
             }
+          }
+          if (idx < 1024) {
+            this.rockyCellIndexStart[idx] = rockyIdxStart;
+            this.rockyCellIndexCount[idx] = rockyTerrain.indices.length - rockyIdxStart;
           }
         } else {
           getBucket(currFloorTex).addQuad(
@@ -4048,7 +4149,7 @@ export class ThreeRenderer {
         const currFloorH = floorHGrid[idx];
         const currCeilH = ceilHGrid[idx];
         const currCeilTex = ceilGrid[idx] as TextureId;
-        const currFloorTex = (floorGrid[idx] || TextureId.FLOOR_METAL) as TextureId;
+        const currFloorTex = (baseFloorGrid[idx] || TextureId.FLOOR_METAL) as TextureId;
         const currFx = lightFxGrid[idx];
         const lum = computeBakedCellLum(idx);
         writeVertexRgb(lum * 0.9, currFx, trimTop);
@@ -4365,6 +4466,12 @@ export class ThreeRenderer {
     // --- PASS 2A: MATERIALIZE WELDED 3D ROCKY TERRAIN MESH (`computeVertexNormals()`) ---
     if (!rockyTerrain.isEmpty()) {
       const terrainGeo = rockyTerrain.buildBufferGeometry();
+      this.rockyTerrainGeo = terrainGeo;
+      if (terrainGeo.index) {
+        this.rockyBaseIndices = (
+          terrainGeo.index.array as Uint16Array | Uint32Array
+        ).slice();
+      }
       const terrainMat = this.getWallMaterial(TextureId.FLOOR_STONE, usePbr);
       const terrainMesh = new THREE.Mesh(terrainGeo, terrainMat);
       terrainMesh.castShadow = false;
@@ -4697,6 +4804,721 @@ export class ThreeRenderer {
         entry.baseZ + entry.slideZ * off
       );
     }
+  }
+
+  // ===========================================================================
+  // LEVEL 4 DYNAMIC 3D ARENA MUTATIONS (TELEGRAPHS, MAGMA CHASMS, MONOLITHS & SHOCKWAVES)
+  // ===========================================================================
+
+  private initDynamicArena3D(): void {
+    const texSize = 128;
+    const crackData = new Uint8Array(texSize * texSize * 4);
+    const runeData = new Uint8Array(texSize * texSize * 4);
+
+    // 5 deterministic jagged fracture fault segments across [-1..1]^2
+    const segs: readonly [number, number, number, number][] = [
+      [-0.86, -0.18, 0.88, 0.22],
+      [-0.24, -0.86, 0.28, 0.85],
+      [-0.68, 0.64, 0.66, -0.68],
+      [-0.12, 0.04, 0.78, 0.72],
+      [-0.76, -0.58, 0.08, -0.12]
+    ];
+
+    for (let y = 0; y < texSize; y++) {
+      const ny = (y / (texSize - 1)) * 2 - 1;
+      for (let x = 0; x < texSize; x++) {
+        const nx = (x / (texSize - 1)) * 2 - 1;
+        const o = (y * texSize + x) * 4;
+        const r = Math.hypot(nx, ny);
+        const ang = Math.atan2(ny, nx);
+        const borderFade = clamp01((0.96 - Math.max(Math.abs(nx), Math.abs(ny))) * 4.5) * clamp01((1.02 - r) * 2.4);
+
+        // Warp coordinates with rock FBM noise so cracks look jagged & tectonic
+        const warpX =
+          nx +
+          (terrainValueNoise(nx * 5.2 + 2.1, ny * 5.2 - 1.4, 1.0, 6101) - 0.5) * 0.22 +
+          (terrainValueNoise(nx * 11.4, ny * 11.4, 1.0, 6217) - 0.5) * 0.09;
+        const warpY =
+          ny +
+          (terrainValueNoise(nx * 5.2 - 3.3, ny * 5.2 + 2.7, 1.0, 6311) - 0.5) * 0.22 +
+          (terrainValueNoise(nx * 11.4 + 4.0, ny * 11.4 - 2.0, 1.0, 6421) - 0.5) * 0.09;
+
+        let minCrackD = 9.0;
+        for (let s = 0; s < segs.length; s++) {
+          const [ax, ay, bx, by] = segs[s];
+          const abx = bx - ax;
+          const aby = by - ay;
+          const t = clamp01(((warpX - ax) * abx + (warpY - ay) * aby) / (abx * abx + aby * aby));
+          const px = ax + abx * t;
+          const py = ay + aby * t;
+          const d = Math.hypot(warpX - px, warpY - py);
+          if (d < minCrackD) minCrackD = d;
+        }
+
+        const hotSeam = clamp01(1.0 - minCrackD / 0.048);
+        const emberHalo = clamp01(1.0 - minCrackD / 0.21);
+        const cAlpha = clamp01(hotSeam * 0.95 + Math.pow(emberHalo, 1.8) * 0.68) * borderFade;
+        crackData[o] = clampByte(185 + hotSeam * 70);
+        crackData[o + 1] = clampByte(24 + Math.pow(hotSeam, 1.5) * 195 + emberHalo * 28);
+        crackData[o + 2] = clampByte(14 + Math.pow(hotSeam, 2.4) * 135);
+        crackData[o + 3] = clampByte(cAlpha * 255);
+
+        // Monolith tectonic eruption ring + 7 radial obsidian-crimson fault veins
+        const ringWarp = r + (terrainValueNoise(nx * 6.5, ny * 6.5, 1.0, 6553) - 0.5) * 0.08;
+        const outerRing = clamp01(1.0 - Math.abs(ringWarp - 0.62) / 0.065);
+        const innerCore = clamp01(1.0 - ringWarp / 0.26);
+        const spokeWave = Math.abs(Math.sin(ang * 3.5 + ringWarp * 2.2));
+        const spokeLine = ringWarp < 0.76 ? clamp01(1.0 - spokeWave / 0.16) * clamp01((0.78 - ringWarp) * 3.0) : 0;
+        const runeHot = Math.max(outerRing, spokeLine * 0.9, innerCore * 0.95);
+        const runeGlow = clamp01(1.0 - ringWarp / 0.82) * 0.36;
+        const rAlpha = clamp01(runeHot * 0.94 + runeGlow) * borderFade;
+        runeData[o] = clampByte(165 + runeHot * 90);
+        runeData[o + 1] = clampByte(16 + Math.pow(runeHot, 1.8) * 130);
+        runeData[o + 2] = clampByte(22 + Math.pow(runeHot, 2.2) * 110);
+        runeData[o + 3] = clampByte(rAlpha * 255);
+      }
+    }
+
+    const flameSize = 64;
+    const flameData = new Uint8Array(flameSize * flameSize * 4);
+    for (let y = 0; y < flameSize; y++) {
+      // DataTexture v=0 top, v=1 bottom (base on floor)
+      const v = y / (flameSize - 1);
+      const heightFromFloor = 1.0 - v;
+      for (let x = 0; x < flameSize; x++) {
+        const u = x / flameSize;
+        const o = (y * flameSize + x) * 4;
+        const tongue =
+          0.58 +
+          0.22 * Math.sin(u * Math.PI * 2 * 7.0) +
+          0.14 * Math.cos(u * Math.PI * 2 * 13.0 + 1.1) +
+          0.08 * Math.sin(u * Math.PI * 2 * 23.0 - 0.6);
+        const reach = clamp01((tongue - heightFromFloor) / Math.max(0.12, tongue));
+        const baseSoft = clamp01(heightFromFloor * 7.5);
+        const alpha = Math.pow(reach, 1.25) * baseSoft;
+        const coreHeat = clamp01(1.0 - heightFromFloor * 1.65) * reach;
+        flameData[o] = 255;
+        flameData[o + 1] = clampByte(26 + coreHeat * 185);
+        flameData[o + 2] = clampByte(18 + Math.pow(coreHeat, 1.8) * 120);
+        flameData[o + 3] = clampByte(alpha * 255);
+      }
+    }
+
+    const makeDynamicTex = (
+      data: Uint8Array,
+      size: number,
+      repeatX = false
+    ): THREE.DataTexture => {
+      const tex = new THREE.DataTexture(data, size, size, THREE.RGBAFormat);
+      tex.colorSpace = THREE.SRGBColorSpace;
+      tex.wrapS = repeatX ? THREE.RepeatWrapping : THREE.ClampToEdgeWrapping;
+      tex.wrapT = THREE.ClampToEdgeWrapping;
+      tex.magFilter = THREE.LinearFilter;
+      tex.minFilter = THREE.LinearMipmapLinearFilter;
+      tex.generateMipmaps = true;
+      tex.needsUpdate = true;
+      this.fxTextures.push(tex);
+      return tex;
+    };
+
+    this.fissureCrackTex = makeDynamicTex(crackData, texSize, false);
+    this.monolithRuneTex = makeDynamicTex(runeData, texSize, false);
+    this.shockwaveFlameTex = makeDynamicTex(flameData, flameSize, true);
+
+    // 1. Ground Telegraph Overlay Pool
+    this.telegraphQuadGeo = new THREE.PlaneGeometry(1.12, 1.12);
+    this.telegraphQuadGeo.rotateX(-Math.PI * 0.5);
+    for (let i = 0; i < MAX_DYNAMIC_TELEGRAPH_SLOTS; i++) {
+      const mat = new THREE.MeshBasicMaterial({
+        map: this.fissureCrackTex,
+        color: 0xffffff,
+        transparent: true,
+        opacity: 0.9,
+        blending: THREE.AdditiveBlending,
+        depthWrite: false,
+        polygonOffset: true,
+        polygonOffsetFactor: -2,
+        polygonOffsetUnits: -2,
+        fog: true
+      });
+      const mesh = new THREE.Mesh(this.telegraphQuadGeo, mat);
+      mesh.visible = false;
+      mesh.renderOrder = 3;
+      this.dynamicArenaGroup.add(mesh);
+      this.telegraphSlots.push({ mesh, mat });
+    }
+
+    // 2. Sunken 3D Magma Chasm Pool (with inward cliff walls, jagged rim teeth, animated LAVA bed & sinking rock slabs)
+    const buildPitWallGeo = (side: 'north' | 'south' | 'west' | 'east'): THREE.BufferGeometry => {
+      const b = new SurfaceGeometryBucket();
+      const yTop = 0.068;
+      const yBot = -1.16;
+      const rT = 0.44, gT = 0.4, bT = 0.42;
+      const rB = 0.96, gB = 0.34, bB = 0.14; // Fiery upward magma bounce on lower chasm rock
+
+      if (side === 'north') {
+        b.addQuad(
+          -0.53, yTop, -0.5, -0.53, yBot, -0.5, 0.53, yBot, -0.5, 0.53, yTop, -0.5,
+          0, 0, 1, 0, 0, 0, 1.2, 1, 1.2, 1, 0,
+          rT, gT, bT, rB, gB, bB, rB, gB, bB, rT, gT, bT
+        );
+        this.emitLowPolyRock(b, -0.26, 0.0, -0.51, 0.24, 0.11, 0.11, 5, 3101, 0.52, 0.46, 0.46);
+        this.emitLowPolyRock(b, 0.24, 0.0, -0.51, 0.25, 0.1, 0.11, 5, 3119, 0.5, 0.44, 0.45);
+      } else if (side === 'south') {
+        b.addQuad(
+          0.53, yTop, 0.5, 0.53, yBot, 0.5, -0.53, yBot, 0.5, -0.53, yTop, 0.5,
+          0, 0, -1, 0, 0, 0, 1.2, 1, 1.2, 1, 0,
+          rT, gT, bT, rB, gB, bB, rB, gB, bB, rT, gT, bT
+        );
+        this.emitLowPolyRock(b, -0.22, 0.0, 0.51, 0.25, 0.1, 0.11, 5, 3137, 0.5, 0.44, 0.45);
+        this.emitLowPolyRock(b, 0.27, 0.0, 0.51, 0.23, 0.115, 0.11, 5, 3163, 0.52, 0.46, 0.46);
+      } else if (side === 'west') {
+        b.addQuad(
+          -0.5, yTop, 0.53, -0.5, yBot, 0.53, -0.5, yBot, -0.53, -0.5, yTop, -0.53,
+          1, 0, 0, 0, 0, 0, 1.2, 1, 1.2, 1, 0,
+          rT, gT, bT, rB, gB, bB, rB, gB, bB, rT, gT, bT
+        );
+        this.emitLowPolyRock(b, -0.51, 0.0, -0.25, 0.11, 0.105, 0.24, 5, 3181, 0.5, 0.45, 0.45);
+        this.emitLowPolyRock(b, -0.51, 0.0, 0.25, 0.11, 0.11, 0.24, 5, 3203, 0.52, 0.46, 0.46);
+      } else {
+        b.addQuad(
+          0.5, yTop, -0.53, 0.5, yBot, -0.53, 0.5, yBot, 0.53, 0.5, yTop, 0.53,
+          -1, 0, 0, 0, 0, 0, 1.2, 1, 1.2, 1, 0,
+          rT, gT, bT, rB, gB, bB, rB, gB, bB, rT, gT, bT
+        );
+        this.emitLowPolyRock(b, 0.51, 0.0, -0.23, 0.11, 0.11, 0.25, 5, 3221, 0.52, 0.46, 0.46);
+        this.emitLowPolyRock(b, 0.51, 0.0, 0.26, 0.11, 0.1, 0.23, 5, 3251, 0.5, 0.44, 0.45);
+      }
+      return b.buildBufferGeometry();
+    };
+
+    this.fissureWallGeos = [
+      buildPitWallGeo('north'),
+      buildPitWallGeo('south'),
+      buildPitWallGeo('west'),
+      buildPitWallGeo('east')
+    ];
+    this.fissureLavaQuadGeo = new THREE.PlaneGeometry(1.08, 1.08);
+    this.fissureLavaQuadGeo.rotateX(-Math.PI * 0.5);
+
+    const slabABucket = new SurfaceGeometryBucket();
+    this.emitLowPolyRock(slabABucket, 0, -0.02, 0, 0.26, 0.12, 0.38, 6, 4111, 0.54, 0.48, 0.48);
+    this.fissureSlabAGeo = slabABucket.buildBufferGeometry();
+
+    const slabBBucket = new SurfaceGeometryBucket();
+    this.emitLowPolyRock(slabBBucket, 0, -0.02, 0, 0.25, 0.11, 0.35, 6, 4219, 0.5, 0.44, 0.45);
+    this.fissureSlabBGeo = slabBBucket.buildBufferGeometry();
+
+    const usePbr = this.materialQuality === 'full';
+    const pitRockMat = this.getWallMaterial(TextureId.OBSIDIAN, usePbr);
+    const lavaMat = this.getWallMaterial(TextureId.LAVA, usePbr);
+    const slabMat = this.getWallMaterial(TextureId.FLOOR_STONE, usePbr);
+
+    for (let i = 0; i < MAX_DYNAMIC_FISSURE_SLOTS; i++) {
+      const root = new THREE.Group();
+      root.visible = false;
+
+      const wallNorth = new THREE.Mesh(this.fissureWallGeos[0], pitRockMat);
+      const wallSouth = new THREE.Mesh(this.fissureWallGeos[1], pitRockMat);
+      const wallWest = new THREE.Mesh(this.fissureWallGeos[2], pitRockMat);
+      const wallEast = new THREE.Mesh(this.fissureWallGeos[3], pitRockMat);
+      wallNorth.receiveShadow = true;
+      wallSouth.receiveShadow = true;
+      wallWest.receiveShadow = true;
+      wallEast.receiveShadow = true;
+
+      const lavaBed = new THREE.Mesh(this.fissureLavaQuadGeo, lavaMat);
+      lavaBed.position.y = -1.1;
+
+      const heatGlowMat = new THREE.MeshBasicMaterial({
+        map: this.fissureCrackTex,
+        color: 0xff4418,
+        transparent: true,
+        opacity: 0.72,
+        blending: THREE.AdditiveBlending,
+        depthWrite: false,
+        fog: true
+      });
+      const heatGlow = new THREE.Mesh(this.telegraphQuadGeo, heatGlowMat);
+      heatGlow.position.y = -1.03;
+      heatGlow.renderOrder = 2;
+
+      const slabA = new THREE.Mesh(this.fissureSlabAGeo, slabMat);
+      const slabB = new THREE.Mesh(this.fissureSlabBGeo, slabMat);
+      slabA.castShadow = true;
+      slabA.receiveShadow = true;
+      slabB.castShadow = true;
+      slabB.receiveShadow = true;
+
+      root.add(wallNorth, wallSouth, wallWest, wallEast, lavaBed, heatGlow, slabA, slabB);
+      this.dynamicArenaGroup.add(root);
+      this.fissureSlots.push({
+        root,
+        wallNorth,
+        wallSouth,
+        wallWest,
+        wallEast,
+        lavaBed,
+        heatGlow,
+        heatGlowMat,
+        slabA,
+        slabB
+      });
+    }
+
+    // 3. Irregular Polygonal 3D Obsidian Monolith Pool (with fractured base collar & embedded crimson veins)
+    const collarBucket = new SurfaceGeometryBucket();
+    for (let k = 0; k < 6; k++) {
+      const ang = (k / 6) * Math.PI * 2 + 0.25;
+      this.emitLowPolyRock(
+        collarBucket,
+        Math.cos(ang) * 0.36,
+        0.0,
+        Math.sin(ang) * 0.36,
+        0.18,
+        0.19 + (k & 1) * 0.06,
+        0.17,
+        5,
+        5100 + k * 37,
+        0.52,
+        0.48,
+        0.54
+      );
+    }
+    this.monolithCollarGeo = collarBucket.buildBufferGeometry();
+
+    const spireBucket = new SurfaceGeometryBucket();
+    this.emitLowPolyRock(spireBucket, 0, 0.0, 0, 0.43, 1.62, 0.41, 7, 5303, 0.68, 0.64, 0.72);
+    this.emitLowPolyRock(spireBucket, -0.18, 0.0, 0.14, 0.24, 1.06, 0.22, 5, 5347, 0.58, 0.54, 0.62);
+    this.emitLowPolyRock(spireBucket, 0.19, 0.0, -0.13, 0.22, 0.88, 0.23, 5, 5393, 0.56, 0.52, 0.6);
+    this.monolithSpireGeo = spireBucket.buildBufferGeometry();
+
+    const veinsBucket = new SurfaceGeometryBucket();
+    for (let v = 0; v < 5; v++) {
+      const yaw = (v / 5) * Math.PI * 2 + 0.18;
+      const dist = 0.29 - (v & 1) * 0.03;
+      const h = 1.18 - (v % 3) * 0.16;
+      veinsBucket.addYawBox(
+        Math.cos(yaw) * dist,
+        0.14 + h * 0.5,
+        Math.sin(yaw) * dist,
+        0.048,
+        h,
+        0.11,
+        yaw,
+        1.0, 1.0, 1.0,
+        0.75, 0.4, 0.4,
+        true
+      );
+    }
+    this.monolithVeinsGeo = veinsBucket.buildBufferGeometry();
+
+    for (let i = 0; i < MAX_DYNAMIC_MONOLITH_SLOTS; i++) {
+      const root = new THREE.Group();
+      root.visible = false;
+
+      const collarMesh = new THREE.Mesh(this.monolithCollarGeo, pitRockMat);
+      collarMesh.castShadow = true;
+      collarMesh.receiveShadow = true;
+
+      const spireGroup = new THREE.Group();
+      const bodyMesh = new THREE.Mesh(this.monolithSpireGeo, pitRockMat);
+      bodyMesh.castShadow = true;
+      bodyMesh.receiveShadow = true;
+
+      const veinsMat = new THREE.MeshBasicMaterial({
+        color: 0xff2226,
+        fog: true
+      });
+      const veinsMesh = new THREE.Mesh(this.monolithVeinsGeo, veinsMat);
+
+      spireGroup.add(bodyMesh, veinsMesh);
+      root.add(collarMesh, spireGroup);
+      this.dynamicArenaGroup.add(root);
+      this.monolithSlots.push({
+        root,
+        collarMesh,
+        spireGroup,
+        bodyMesh,
+        veinsMesh,
+        veinsMat
+      });
+    }
+
+    // 4. Volumetric 3D Abyssal Crimson Shockwave Ring Pool (`floorHeight <= 0.15` sweep)
+    this.shockwaveWallGeo = new THREE.CylinderGeometry(1.03, 0.96, 0.26, 44, 1, true);
+    this.shockwaveWallGeo.translate(0, 0.13, 0);
+    const swUv = this.shockwaveWallGeo.getAttribute('uv') as THREE.BufferAttribute;
+    for (let i = 0; i < swUv.count; i++) {
+      swUv.setX(i, swUv.getX(i) * 4.0);
+    }
+
+    this.shockwaveTorusGeo = new THREE.TorusGeometry(1.0, 0.036, 8, 44);
+    this.shockwaveTorusGeo.rotateX(Math.PI * 0.5);
+
+    this.shockwaveScorchGeo = new THREE.RingGeometry(0.76, 1.07, 44);
+    this.shockwaveScorchGeo.rotateX(-Math.PI * 0.5);
+
+    for (let i = 0; i < MAX_DYNAMIC_SHOCKWAVE_SLOTS; i++) {
+      const root = new THREE.Group();
+      root.visible = false;
+
+      const flameWallMat = new THREE.MeshBasicMaterial({
+        map: this.shockwaveFlameTex,
+        color: 0xff3622,
+        transparent: true,
+        opacity: 0.92,
+        blending: THREE.AdditiveBlending,
+        side: THREE.DoubleSide,
+        depthWrite: false,
+        fog: true
+      });
+      const flameWallMesh = new THREE.Mesh(this.shockwaveWallGeo, flameWallMat);
+      flameWallMesh.renderOrder = 4;
+
+      const coreTorusMat = new THREE.MeshBasicMaterial({
+        color: 0xffaa66,
+        transparent: true,
+        opacity: 0.88,
+        blending: THREE.AdditiveBlending,
+        depthWrite: false,
+        fog: true
+      });
+      const coreTorusMesh = new THREE.Mesh(this.shockwaveTorusGeo, coreTorusMat);
+      coreTorusMesh.position.y = 0.055;
+      coreTorusMesh.renderOrder = 4;
+
+      const scorchRingMat = new THREE.MeshBasicMaterial({
+        color: 0xff2214,
+        transparent: true,
+        opacity: 0.58,
+        blending: THREE.AdditiveBlending,
+        side: THREE.DoubleSide,
+        depthWrite: false,
+        fog: true
+      });
+      const scorchRingMesh = new THREE.Mesh(this.shockwaveScorchGeo, scorchRingMat);
+      scorchRingMesh.position.y = 0.025;
+      scorchRingMesh.renderOrder = 3;
+
+      root.add(flameWallMesh, coreTorusMesh, scorchRingMesh);
+      this.dynamicArenaGroup.add(root);
+      this.shockwaveSlots.push({
+        root,
+        flameWallMesh,
+        flameWallMat,
+        coreTorusMesh,
+        coreTorusMat,
+        scorchRingMesh,
+        scorchRingMat
+      });
+    }
+  }
+
+  private refreshDynamicArenaMaterials(usePbr: boolean): void {
+    const pitRockMat = this.getWallMaterial(TextureId.OBSIDIAN, usePbr);
+    const lavaMat = this.getWallMaterial(TextureId.LAVA, usePbr);
+    const slabMat = this.getWallMaterial(TextureId.FLOOR_STONE, usePbr);
+
+    for (let i = 0; i < this.fissureSlots.length; i++) {
+      const f = this.fissureSlots[i];
+      f.wallNorth.material = pitRockMat;
+      f.wallSouth.material = pitRockMat;
+      f.wallWest.material = pitRockMat;
+      f.wallEast.material = pitRockMat;
+      f.lavaBed.material = lavaMat;
+      f.slabA.material = slabMat;
+      f.slabB.material = slabMat;
+    }
+
+    for (let i = 0; i < this.monolithSlots.length; i++) {
+      const m = this.monolithSlots[i];
+      m.collarMesh.material = pitRockMat;
+      m.bodyMesh.material = pitRockMat;
+    }
+  }
+
+  private hideAllDynamicArenaSlots(): void {
+    for (let i = 0; i < this.activeTelegraphCount; i++) {
+      this.telegraphSlots[i].mesh.visible = false;
+    }
+    this.activeTelegraphCount = 0;
+
+    for (let i = 0; i < this.activeFissureSlotCount; i++) {
+      this.fissureSlots[i].root.visible = false;
+    }
+    this.activeFissureSlotCount = 0;
+
+    for (let i = 0; i < this.activeMonolithSlotCount; i++) {
+      this.monolithSlots[i].root.visible = false;
+    }
+    this.activeMonolithSlotCount = 0;
+
+    for (let i = 0; i < this.activeShockwaveSlotCount; i++) {
+      this.shockwaveSlots[i].root.visible = false;
+    }
+    this.activeShockwaveSlotCount = 0;
+  }
+
+  private disposeDynamicArena3D(): void {
+    this.telegraphQuadGeo?.dispose();
+    if (this.fissureWallGeos) {
+      for (let i = 0; i < 4; i++) this.fissureWallGeos[i].dispose();
+    }
+    this.fissureLavaQuadGeo?.dispose();
+    this.fissureSlabAGeo?.dispose();
+    this.fissureSlabBGeo?.dispose();
+    this.monolithCollarGeo?.dispose();
+    this.monolithSpireGeo?.dispose();
+    this.monolithVeinsGeo?.dispose();
+    this.shockwaveWallGeo?.dispose();
+    this.shockwaveTorusGeo?.dispose();
+    this.shockwaveScorchGeo?.dispose();
+
+    for (let i = 0; i < this.telegraphSlots.length; i++) {
+      this.telegraphSlots[i].mat.dispose();
+    }
+    for (let i = 0; i < this.fissureSlots.length; i++) {
+      this.fissureSlots[i].heatGlowMat.dispose();
+    }
+    for (let i = 0; i < this.monolithSlots.length; i++) {
+      this.monolithSlots[i].veinsMat.dispose();
+    }
+    for (let i = 0; i < this.shockwaveSlots.length; i++) {
+      this.shockwaveSlots[i].flameWallMat.dispose();
+      this.shockwaveSlots[i].coreTorusMat.dispose();
+      this.shockwaveSlots[i].scorchRingMat.dispose();
+    }
+  }
+
+  /**
+   * Synchronizes Level 4 real-time floor openings (index-buffer punch-out with zero map rebuild),
+   * ground crack telegraphs, sunken `-1.1` magma chasms, rising/exploding 3D obsidian monoliths,
+   * and expanding 3D abyssal shockwave rings at locked 60 FPS.
+   */
+  private updateDynamicArena3D(world: World, elapsedSeconds: number): void {
+    const mutVer = world.getMutationVersion();
+    const mutations = world.getDynamicMutations();
+
+    // 1. Discrete O(1) index-buffer punch-out ONLY when mutation version changes!
+    if (mutVer !== this.lastSyncedMutationVersion) {
+      this.lastSyncedMutationVersion = mutVer;
+      if (this.rockyTerrainGeo && this.rockyBaseIndices && this.rockyTerrainGeo.index) {
+        const liveArr = this.rockyTerrainGeo.index.array as Uint16Array | Uint32Array;
+        liveArr.set(this.rockyBaseIndices);
+
+        for (let i = 0; i < mutations.length; i++) {
+          const m = mutations[i];
+          if (m.kind !== 'fissure_sinking' && m.kind !== 'fissure_active') continue;
+          const start = this.rockyCellIndexStart[m.cellIdx];
+          const count = this.rockyCellIndexCount[m.cellIdx];
+          if (count > 0) {
+            liveArr.fill(0, start, start + count);
+          }
+        }
+        this.rockyTerrainGeo.index.needsUpdate = true;
+      }
+    }
+
+    if (!world.hasActiveArenaEffects()) {
+      if (
+        this.activeTelegraphCount > 0 ||
+        this.activeFissureSlotCount > 0 ||
+        this.activeMonolithSlotCount > 0 ||
+        this.activeShockwaveSlotCount > 0
+      ) {
+        this.hideAllDynamicArenaSlots();
+      }
+      return;
+    }
+
+    let telUsed = 0;
+    let fisUsed = 0;
+    let monUsed = 0;
+
+    for (let i = 0; i < mutations.length; i++) {
+      const m = mutations[i];
+      const cx = m.gx + 0.5;
+      const cz = m.gy + 0.5;
+      const baseY = m.baseFloorH;
+      const rot90 = (m.seed & 3) * (Math.PI * 0.5);
+
+      if (m.kind === 'telegraph_fissure' || m.kind === 'telegraph_monolith') {
+        if (telUsed >= MAX_DYNAMIC_TELEGRAPH_SLOTS) continue;
+        const slot = this.telegraphSlots[telUsed++];
+        slot.mesh.visible = true;
+
+        const isFissure = m.kind === 'telegraph_fissure';
+        const targetTex = isFissure ? this.fissureCrackTex : this.monolithRuneTex;
+        if (slot.mat.map !== targetTex) {
+          slot.mat.map = targetTex;
+          slot.mat.needsUpdate = true;
+        }
+
+        const p = clamp01(m.progress);
+        const pulse = 0.62 + 0.38 * Math.sin(elapsedSeconds * (12 + p * 28) + m.seed);
+        const jitterAmp = (0.008 + p * 0.028) * (isFissure ? 1.15 : 0.9);
+        const jx = Math.sin(elapsedSeconds * 76 + m.seed) * jitterAmp;
+        const jz = Math.cos(elapsedSeconds * 83 + m.seed * 1.3) * jitterAmp;
+
+        slot.mesh.position.set(cx + jx, baseY + 0.092, cz + jz);
+        slot.mesh.rotation.y = rot90;
+        const scale = 0.92 + p * 0.14;
+        slot.mesh.scale.set(scale, 1, scale);
+
+        const intensity = (0.35 + p * 0.85) * (0.78 + pulse * 0.35);
+        if (isFissure) {
+          slot.mat.color.setRGB(1.4 * intensity, (0.32 + p * 0.42) * intensity, 0.16 * intensity);
+        } else {
+          slot.mat.color.setRGB(1.35 * intensity, (0.16 + p * 0.28) * intensity, (0.28 + p * 0.2) * intensity);
+        }
+        slot.mat.opacity = clamp01(0.32 + p * 0.66);
+        continue;
+      }
+
+      if (m.kind === 'fissure_sinking' || m.kind === 'fissure_active') {
+        if (fisUsed >= MAX_DYNAMIC_FISSURE_SLOTS) continue;
+        const slot = this.fissureSlots[fisUsed++];
+        slot.root.visible = true;
+        slot.root.position.set(cx, baseY, cz);
+
+        // Hide shared walls between neighboring sunken fissure cells to carve one continuous molten canyon!
+        slot.wallNorth.visible = !world.isDynamicFissureSunkenAt(m.gx, m.gy - 1);
+        slot.wallSouth.visible = !world.isDynamicFissureSunkenAt(m.gx, m.gy + 1);
+        slot.wallWest.visible = !world.isDynamicFissureSunkenAt(m.gx - 1, m.gy);
+        slot.wallEast.visible = !world.isDynamicFissureSunkenAt(m.gx + 1, m.gy);
+
+        const lavaRelY = m.targetFloorH - baseY;
+        slot.lavaBed.position.y = lavaRelY;
+        slot.heatGlow.position.y = lavaRelY + 0.065;
+        slot.heatGlow.rotation.y = rot90;
+        const magmaPulse = 0.56 + 0.22 * Math.sin(elapsedSeconds * 4.4 + (m.seed & 15));
+        slot.heatGlowMat.opacity = magmaPulse;
+
+        const sinkT = m.kind === 'fissure_sinking' ? clamp01(m.progress) : 1.0;
+        const dropY = lavaRelY * (sinkT * sinkT) * 0.96;
+        const bob = m.kind === 'fissure_active' ? Math.sin(elapsedSeconds * 2.6 + m.seed) * 0.018 : 0;
+        const sign = (m.seed & 1) === 0 ? 1 : -1;
+
+        slot.slabA.position.set(-0.15 - sinkT * 0.07, dropY + bob, -0.05);
+        slot.slabA.rotation.set(0.54 * sinkT * sign, rot90, -0.62 * sinkT);
+        slot.slabA.scale.setScalar(1.0 - sinkT * 0.16);
+
+        slot.slabB.position.set(0.16 + sinkT * 0.07, dropY * 1.03 - bob, 0.06);
+        slot.slabB.rotation.set(-0.48 * sinkT * sign, rot90 + 0.6, 0.66 * sinkT);
+        slot.slabB.scale.setScalar(1.0 - sinkT * 0.2);
+        continue;
+      }
+
+      if (
+        m.kind === 'monolith_rising' ||
+        m.kind === 'monolith_active' ||
+        m.kind === 'monolith_telegraph_detonate' ||
+        m.kind === 'monolith_collapsing'
+      ) {
+        if (monUsed >= MAX_DYNAMIC_MONOLITH_SLOTS) continue;
+        const slot = this.monolithSlots[monUsed++];
+        slot.root.visible = true;
+        slot.root.position.set(cx, baseY, cz);
+
+        const baseYaw = (m.seed % 12) * ((Math.PI * 2) / 12);
+        let spireY = 0;
+        let collarScale = 1.0;
+        let jitterX = 0;
+        let jitterZ = 0;
+        let veinR = 1.18;
+        let veinG = 0.14;
+        let veinB = 0.15;
+
+        if (m.kind === 'monolith_rising') {
+          const p = clamp01(m.progress);
+          const ease = 1 - Math.pow(1 - p, 3);
+          spireY = (ease - 1.0) * 1.66;
+          collarScale = 0.35 + ease * 0.65;
+          const vib = (1.0 - p) * 0.026;
+          jitterX = Math.sin(elapsedSeconds * 78 + m.seed) * vib;
+          jitterZ = Math.cos(elapsedSeconds * 84 + m.seed) * vib;
+          veinR = 1.45;
+          veinG = 0.24;
+          veinB = 0.16;
+        } else if (m.kind === 'monolith_active') {
+          const breathe = 0.5 + 0.5 * Math.sin(elapsedSeconds * 3.8 + m.seed);
+          veinR = 0.95 + breathe * 0.52;
+          veinG = 0.09 + breathe * 0.11;
+          veinB = 0.11 + breathe * 0.08;
+        } else if (m.kind === 'monolith_telegraph_detonate') {
+          const p = clamp01(m.progress);
+          const strobe = 0.5 + 0.5 * Math.sin(elapsedSeconds * (18 + p * 38) + m.seed);
+          const vib = 0.012 + p * 0.034;
+          jitterX = Math.sin(elapsedSeconds * 96 + m.seed) * vib;
+          jitterZ = Math.cos(elapsedSeconds * 91 + m.seed * 1.7) * vib;
+          veinR = 1.4 + p * 1.5 + strobe * 0.7;
+          veinG = 0.22 + p * 0.85 + strobe * 0.45;
+          veinB = 0.16 + p * 0.55;
+        } else {
+          // monolith_collapsing
+          const p = clamp01(m.progress);
+          spireY = -1.65 * (p * p);
+          collarScale = Math.max(0.05, 1.0 - p * 0.92);
+          veinR = 2.2 * (1 - p);
+          veinG = 0.7 * (1 - p);
+          veinB = 0.35 * (1 - p);
+        }
+
+        slot.collarMesh.rotation.y = baseYaw;
+        slot.collarMesh.scale.set(collarScale, collarScale, collarScale);
+        slot.spireGroup.position.set(jitterX, spireY, jitterZ);
+        slot.spireGroup.rotation.y = baseYaw;
+        slot.veinsMat.color.setRGB(veinR, veinG, veinB);
+      }
+    }
+
+    for (let i = telUsed; i < this.activeTelegraphCount; i++) {
+      this.telegraphSlots[i].mesh.visible = false;
+    }
+    this.activeTelegraphCount = telUsed;
+
+    for (let i = fisUsed; i < this.activeFissureSlotCount; i++) {
+      this.fissureSlots[i].root.visible = false;
+    }
+    this.activeFissureSlotCount = fisUsed;
+
+    for (let i = monUsed; i < this.activeMonolithSlotCount; i++) {
+      this.monolithSlots[i].root.visible = false;
+    }
+    this.activeMonolithSlotCount = monUsed;
+
+    // 2. Volumetric 3D Abyssal Shockwave Rings
+    const shockwaves = world.getActiveShockwaves();
+    let swUsed = 0;
+    for (let i = 0; i < shockwaves.length && swUsed < MAX_DYNAMIC_SHOCKWAVE_SLOTS; i++) {
+      const sw = shockwaves[i];
+      if (!sw.active) continue;
+
+      const slot = this.shockwaveSlots[swUsed++];
+      slot.root.visible = true;
+      slot.root.position.set(sw.x, sw.z, sw.y);
+
+      const rad = Math.max(0.35, sw.currentRadius);
+      const lifeLeft = clamp01(1.0 - sw.currentRadius / Math.max(1, sw.maxRadius));
+      const fadeOut = clamp01(lifeLeft * 3.2);
+      const flicker = 0.88 + 0.12 * Math.sin(elapsedSeconds * 34 + sw.id * 2.1);
+
+      slot.flameWallMesh.scale.set(rad, 0.92 + 0.22 * flicker, rad);
+      slot.flameWallMesh.rotation.y = elapsedSeconds * 1.35 * ((sw.id & 1) ? 1 : -1);
+      slot.flameWallMat.opacity = 0.92 * fadeOut;
+
+      slot.coreTorusMesh.scale.set(rad, 1.0, rad);
+      slot.coreTorusMat.opacity = 0.88 * fadeOut;
+
+      slot.scorchRingMesh.scale.set(rad, 1.0, rad);
+      slot.scorchRingMat.opacity = 0.56 * fadeOut;
+    }
+
+    for (let i = swUsed; i < this.activeShockwaveSlotCount; i++) {
+      this.shockwaveSlots[i].root.visible = false;
+    }
+    this.activeShockwaveSlotCount = swUsed;
   }
 
   // ===========================================================================
@@ -5098,6 +5920,94 @@ export class ThreeRenderer {
       c.intensity = inten;
       c.score = inten / (1.5 + distSq * 0.45);
       c.dedupGroup = 0;
+    }
+
+    // 3C-bis. Dynamic Level 4 Boss Arena Fissure Magma Glow, Ground Telegraphs, Detonating Monoliths & Shockwaves
+    if (world.hasActiveArenaEffects()) {
+      const dynMuts = world.getDynamicMutations();
+      for (let i = 0; i < dynMuts.length && candCount < MAX_LIGHT_CANDIDATES; i++) {
+        const m = dynMuts[i];
+        const mx = m.gx + 0.5;
+        const mz = m.gy + 0.5;
+        const dx = mx - px;
+        const dz = mz - pz;
+        const distSq = dx * dx + dz * dz;
+        if (distSq > 256) continue;
+
+        let inten = 0;
+        let radius = 5.2;
+        let ly = m.baseFloorH + 0.32;
+        let lr = 1.0;
+        let lg = 0.24;
+        let lb = 0.08;
+        let dedup = 0;
+
+        if (m.kind === 'fissure_sinking' || m.kind === 'fissure_active') {
+          // Upward fiery red-orange magma glow emerging from the sunken chasm!
+          const pulse = 0.86 + 0.16 * Math.sin(elapsedSeconds * 3.8 + (m.seed & 7));
+          inten = 6.6 * pulse;
+          radius = 6.0;
+          ly = m.baseFloorH - 0.12;
+          lr = 1.0;
+          lg = 0.25;
+          lb = 0.07;
+          dedup = 310;
+        } else if (m.kind === 'telegraph_fissure' || m.kind === 'telegraph_monolith') {
+          inten = (2.6 + m.progress * 5.4);
+          radius = 4.6;
+          ly = m.baseFloorH + 0.25;
+          lr = 1.0;
+          lg = m.kind === 'telegraph_fissure' ? 0.22 : 0.14;
+          lb = m.kind === 'telegraph_fissure' ? 0.09 : 0.18;
+          dedup = 320;
+        } else if (m.kind === 'monolith_telegraph_detonate') {
+          inten = 5.2 + m.progress * 7.5;
+          radius = 6.4;
+          ly = m.baseFloorH + 0.85;
+          lr = 1.0;
+          lg = 0.26 + m.progress * 0.24;
+          lb = 0.18;
+        }
+
+        if (inten <= 0.15) continue;
+        const c = this.lightCandidates[candCount++];
+        c.x = mx;
+        c.y = ly;
+        c.z = mz;
+        c.r = lr;
+        c.g = lg;
+        c.b = lb;
+        c.distance = radius;
+        c.intensity = inten;
+        c.score = (inten * 1.45) / (1.2 + distSq * 0.4);
+        c.dedupGroup = dedup;
+      }
+
+      const shockwaves = world.getActiveShockwaves();
+      for (let i = 0; i < shockwaves.length && candCount < MAX_LIGHT_CANDIDATES; i++) {
+        const sw = shockwaves[i];
+        if (!sw.active) continue;
+        const angToPlayer = Math.atan2(pz - sw.y, px - sw.x);
+        const wx = sw.x + Math.cos(angToPlayer) * sw.currentRadius;
+        const wz = sw.y + Math.sin(angToPlayer) * sw.currentRadius;
+        const dx = wx - px;
+        const dz = wz - pz;
+        const distSq = dx * dx + dz * dz;
+        if (distSq > 324) continue;
+
+        const fade = clamp01((1.0 - sw.currentRadius / Math.max(1, sw.maxRadius)) * 3.0);
+        const c = this.lightCandidates[candCount++];
+        c.x = wx;
+        c.y = sw.z + 0.32;
+        c.z = wz;
+        c.r = 1.0;
+        c.g = 0.22;
+        c.b = 0.12;
+        c.distance = 8.4;
+        c.intensity = 12.5 * fade;
+        c.score = (c.intensity * 2.8) / (1.0 + distSq * 0.32);
+        c.dedupGroup = 0;
+      }
     }
 
     // 3D. Greedy top-`budget` selection with spatial cluster deduplication (prevents 1 alarm room starving the pool)

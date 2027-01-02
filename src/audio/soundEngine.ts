@@ -1344,6 +1344,254 @@ export class ProceduralSoundEngine {
     }
   }
 
+  /**
+   * Deep subterranean tectonic rumble during Seismic Fracture, Monolith & Shockwave telegraphs.
+   */
+  playSeismicRumble(duration = 1.55, intensity = 0.85): void {
+    if (!this.canPlayThrottled('seismic_rumble', 260)) return;
+    const g = this.getReadySfxGraph();
+    if (!g) return;
+    const { ctx, out } = g;
+    const t = ctx.currentTime;
+    const dur = Math.max(0.45, Math.min(2.4, duration));
+    const amp = Math.max(0.2, Math.min(1.0, intensity));
+
+    // Sub-bass tectonic fault oscillators (34Hz & 51Hz) with 12Hz tremor modulation
+    const sub = ctx.createOscillator();
+    const grit = ctx.createOscillator();
+    const lfo = ctx.createOscillator();
+    const lfoGain = ctx.createGain();
+
+    sub.type = 'sine';
+    grit.type = 'sawtooth';
+    lfo.type = 'sine';
+
+    sub.frequency.setValueAtTime(36, t);
+    sub.frequency.linearRampToValueAtTime(46, t + dur * 0.65);
+    sub.frequency.exponentialRampToValueAtTime(24, t + dur);
+
+    grit.frequency.setValueAtTime(54, t);
+    grit.frequency.linearRampToValueAtTime(68, t + dur * 0.7);
+    grit.frequency.exponentialRampToValueAtTime(32, t + dur);
+
+    lfo.frequency.setValueAtTime(12.5, t);
+    lfoGain.gain.setValueAtTime(11, t);
+    lfo.connect(lfoGain);
+    lfoGain.connect(grit.frequency);
+
+    const lp = ctx.createBiquadFilter();
+    lp.type = 'lowpass';
+    lp.frequency.setValueAtTime(145, t);
+    lp.frequency.linearRampToValueAtTime(260, t + dur * 0.75);
+    lp.frequency.exponentialRampToValueAtTime(95, t + dur);
+    lp.Q.value = 2.4;
+
+    const env = ctx.createGain();
+    env.gain.setValueAtTime(0.001, t);
+    env.gain.linearRampToValueAtTime(0.36 * amp, t + Math.min(0.28, dur * 0.25));
+    env.gain.linearRampToValueAtTime(0.42 * amp, t + dur * 0.78);
+    env.gain.exponentialRampToValueAtTime(0.001, t + dur);
+
+    sub.connect(lp);
+    grit.connect(lp);
+    if (this.softDriveCurve) {
+      const drive = ctx.createWaveShaper();
+      drive.curve = this.softDriveCurve;
+      lp.connect(drive);
+      drive.connect(env);
+    } else {
+      lp.connect(env);
+    }
+    env.connect(out);
+
+    lfo.start(t);
+    sub.start(t);
+    grit.start(t);
+    lfo.stop(t + dur + 0.03);
+    sub.stop(t + dur + 0.03);
+    grit.stop(t + dur + 0.03);
+
+    if (this.brownNoiseBuf) {
+      this.burstNoise(ctx, out, this.brownNoiseBuf, t, dur, 240, 'lowpass', 0.38 * amp, 1.3, true);
+    }
+  }
+
+  /**
+   * Visceral deep rock fracture & floor collapse SFX when cathedral slabs shatter into `-1.1` magma chasms.
+   */
+  playRockFractureCollapse(dist = 4.0): void {
+    if (!this.canPlayThrottled('rock_fracture', 140)) return;
+    const att = this.spatialGain(dist, 34);
+    if (att <= 0.03) return;
+    const g = this.getReadySfxGraph();
+    if (!g) return;
+    const { ctx, out } = g;
+    const t = ctx.currentTime;
+
+    // 1. Sharp stone-slab split crack transient
+    if (this.whiteNoiseBuf) {
+      this.burstNoise(ctx, out, this.whiteNoiseBuf, t, 0.11, 1580, 'bandpass', 0.54 * att, 1.9, true);
+    }
+
+    // 2. FM brittle basalt/granite fracture drop (295Hz -> 44Hz)
+    const car = ctx.createOscillator();
+    const mod = ctx.createOscillator();
+    const modG = ctx.createGain();
+    car.type = 'sawtooth';
+    mod.type = 'square';
+    car.frequency.setValueAtTime(295, t);
+    car.frequency.exponentialRampToValueAtTime(42, t + 0.28);
+    mod.frequency.setValueAtTime(178, t);
+    mod.frequency.exponentialRampToValueAtTime(36, t + 0.28);
+    modG.gain.setValueAtTime(190, t);
+    modG.gain.exponentialRampToValueAtTime(16, t + 0.28);
+
+    const crackEnv = ctx.createGain();
+    crackEnv.gain.setValueAtTime(0.001, t);
+    crackEnv.gain.linearRampToValueAtTime(0.42 * att, t + 0.008);
+    crackEnv.gain.exponentialRampToValueAtTime(0.001, t + 0.3);
+
+    mod.connect(modG);
+    modG.connect(car.frequency);
+    if (this.hardDriveCurve) {
+      const shaper = ctx.createWaveShaper();
+      shaper.curve = this.hardDriveCurve;
+      car.connect(shaper);
+      shaper.connect(crackEnv);
+    } else {
+      car.connect(crackEnv);
+    }
+    crackEnv.connect(out);
+    mod.start(t);
+    car.start(t);
+    mod.stop(t + 0.32);
+    car.stop(t + 0.32);
+
+    // 3. Heavy cavernous chasm sub-bass drop + tumbling boulder avalanche + magma vent hiss
+    this.quickTone(ctx, out, 'sine', 118, 21, t + 0.015, 0.62, 0.72 * att);
+    if (this.brownNoiseBuf) {
+      this.burstNoise(ctx, out, this.brownNoiseBuf, t + 0.02, 0.65, 520, 'lowpass', 0.66 * att, 1.2, true);
+    }
+    if (this.whiteNoiseBuf) {
+      this.burstNoise(ctx, out, this.whiteNoiseBuf, t + 0.14, 0.48, 860, 'bandpass', 0.22 * att, 2.2, false);
+    }
+  }
+
+  /**
+   * Tectonic grinding ascent of 3D Obsidian Monoliths (`isCollapse = false`)
+   * or violent crystalline volcanic-glass shrapnel detonation (`isCollapse = true`).
+   */
+  playObsidianMonolithRise(isCollapse = false, dist = 6.0): void {
+    const key = isCollapse ? 'monolith_blast' : 'monolith_rise';
+    if (!this.canPlayThrottled(key, 120)) return;
+    const att = this.spatialGain(dist, 34);
+    if (att <= 0.03) return;
+    const g = this.getReadySfxGraph();
+    if (!g) return;
+    const { ctx, out } = g;
+    const t = ctx.currentTime;
+
+    if (!isCollapse) {
+      // Grinding stone-on-obsidian upward emergence + heavy lock-in thud
+      this.quickTone(ctx, out, 'sawtooth', 46, 108, t, 0.52, 0.34 * att);
+      this.quickTone(ctx, out, 'sine', 34, 64, t, 0.54, 0.44 * att);
+      if (this.brownNoiseBuf) {
+        this.burstNoise(ctx, out, this.brownNoiseBuf, t, 0.54, 460, 'lowpass', 0.52 * att, 1.5, true);
+      }
+      // Crystalline obsidian resonance chime + final lock impact
+      this.synthMetallicClang(ctx, out, 235, t + 0.08, 0.38, 0.16 * att);
+      this.quickTone(ctx, out, 'sine', 96, 26, t + 0.44, 0.2, 0.48 * att);
+      return;
+    }
+
+    // Violent volcanic-glass / obsidian monolith explosion
+    this.quickTone(ctx, out, 'sine', 136, 24, t, 0.48, 0.68 * att);
+    if (this.brownNoiseBuf) {
+      this.burstNoise(ctx, out, this.brownNoiseBuf, t, 0.46, 780, 'lowpass', 0.58 * att, 1.2, true);
+    }
+    if (this.whiteNoiseBuf) {
+      // Razor-sharp obsidian glass shrapnel bursts
+      this.burstNoise(ctx, out, this.whiteNoiseBuf, t, 0.16, 2450, 'bandpass', 0.52 * att, 2.4, true);
+      this.burstNoise(ctx, out, this.whiteNoiseBuf, t + 0.045, 0.22, 1320, 'bandpass', 0.38 * att, 2.0, true);
+    }
+    this.synthMetallicClang(ctx, out, 385, t + 0.01, 0.32, 0.24 * att);
+  }
+
+  /**
+   * Colossal sub-bass shockwave pulse & sweeping infernal fire-ring roar for Malakor's Abyssal Shockwave.
+   */
+  playAbyssalShockwavePulse(): void {
+    if (!this.canPlayThrottled('abyssal_shockwave', 220)) return;
+    const g = this.getReadySfxGraph();
+    if (!g) return;
+    const { ctx, out } = g;
+    const t = ctx.currentTime;
+
+    // 1. Massive chest-rattling sub-bass shock pulse (104Hz -> 19Hz)
+    this.quickTone(ctx, out, 'sine', 104, 19, t, 0.82, 0.82);
+
+    // 2. Dissonant abyssal brass/tritone blast (54Hz + 76Hz)
+    const oscA = ctx.createOscillator();
+    const oscB = ctx.createOscillator();
+    oscA.type = 'sawtooth';
+    oscB.type = 'sawtooth';
+    oscA.frequency.setValueAtTime(58, t);
+    oscA.frequency.exponentialRampToValueAtTime(34, t + 0.78);
+    oscB.frequency.setValueAtTime(82, t);
+    oscB.frequency.exponentialRampToValueAtTime(48, t + 0.78);
+
+    const lp = ctx.createBiquadFilter();
+    lp.type = 'lowpass';
+    lp.frequency.setValueAtTime(980, t);
+    lp.frequency.exponentialRampToValueAtTime(190, t + 0.78);
+    lp.Q.value = 2.8;
+
+    const hornEnv = ctx.createGain();
+    hornEnv.gain.setValueAtTime(0.001, t);
+    hornEnv.gain.linearRampToValueAtTime(0.38, t + 0.03);
+    hornEnv.gain.exponentialRampToValueAtTime(0.001, t + 0.8);
+
+    if (this.hardDriveCurve) {
+      const shaper = ctx.createWaveShaper();
+      shaper.curve = this.hardDriveCurve;
+      oscA.connect(shaper);
+      oscB.connect(shaper);
+      shaper.connect(lp);
+    } else {
+      oscA.connect(lp);
+      oscB.connect(lp);
+    }
+    lp.connect(hornEnv);
+    hornEnv.connect(out);
+    oscA.start(t);
+    oscB.start(t);
+    oscA.stop(t + 0.82);
+    oscB.stop(t + 0.82);
+
+    // 3. Expanding infernal fire-wave sweep across the cathedral floor
+    if (this.whiteNoiseBuf) {
+      const src = ctx.createBufferSource();
+      src.buffer = this.whiteNoiseBuf;
+      const bp = ctx.createBiquadFilter();
+      bp.type = 'bandpass';
+      bp.frequency.setValueAtTime(260, t);
+      bp.frequency.exponentialRampToValueAtTime(1150, t + 0.28);
+      bp.frequency.exponentialRampToValueAtTime(320, t + 0.95);
+      bp.Q.value = 1.9;
+
+      const fEnv = ctx.createGain();
+      fEnv.gain.setValueAtTime(0.001, t);
+      fEnv.gain.linearRampToValueAtTime(0.42, t + 0.08);
+      fEnv.gain.exponentialRampToValueAtTime(0.001, t + 0.96);
+
+      src.connect(bp);
+      bp.connect(fEnv);
+      fEnv.connect(out);
+      src.start(t, 0, 1.0);
+      src.stop(t + 1.02);
+    }
+  }
+
   // ===========================================================================
   // UI CONSOLE FEEDBACK
   // ===========================================================================

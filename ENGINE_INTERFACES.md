@@ -1,7 +1,7 @@
 # ENGINE_INTERFACES.md
 Contrato del motor 3D WebGL (`src/engine/threeRenderer.ts` + `src/engine/entityModels3d.ts` + `src/engine/glbModelRegistry.ts` + `src/engine/viewmodel3d.ts`) y compatibilidad con `src/engine/raycaster.ts`.
 
-## 0. Contrato de `ThreeRenderer`, `EntityModels3D`, `GlbModelRegistry` y `Viewmodel3DRenderer` (Fases 3D-1, 3D-2 y 3D-3)
+## 0. Contrato de `ThreeRenderer`, `EntityModels3D`, `GlbModelRegistry` y `Viewmodel3DRenderer` (Fases 3D-1, 3D-2, 3D-3 y 3D-4)
 ```ts
 // src/engine/threeRenderer.ts
 applyGraphicsSettings(settings: ControlSettings): void
@@ -85,6 +85,29 @@ interface TextureBank {
 }
 class World { // src/engine/world.ts
   map: LevelMap; exploredGrid: Uint8Array;
+  restoreBaseGeometry(): void; reset(): void;
+  getBaseFloorHeight(cellIdx: number): number; getBaseFloorTexture(cellIdx: number): TextureId;
+  getMutationVersion(): number; hasActiveArenaEffects(): boolean;
+  getDynamicMutations(): readonly DynamicCellMutation[];
+  getDynamicMutationAt(cellIdx: number): DynamicCellMutation | undefined;
+  isDynamicFissureSunkenAt(gx: number, gy: number): boolean;
+  getActiveShockwaves(): readonly BossShockwaveState[];
+  telegraphSeismicFissure(
+    cells: readonly [number, number][], playerX: number, playerY: number,
+    bossX: number, bossY: number, telegraphSec?: number, maxActiveFissures?: number
+  ): number;
+  telegraphObsidianMonoliths(
+    cells: readonly [number, number][], playerX: number, playerY: number,
+    bossX: number, bossY: number, telegraphSec?: number, pillarHeight?: number, holdDuration?: number
+  ): number;
+  triggerMonolithDetonationTelegraph(telegraphSec?: number): number;
+  spawnAbyssalShockwave(
+    x: number, y: number, z: number, maxRadius?: number,
+    expandSpeed?: number, damage?: number, maxAffectedFloorZ?: number
+  ): void;
+  updateDynamicMutations(
+    dt: number, player: PlayerState, enemies: readonly EnemyEntity[], outEvents: WorldMutationEvent[]
+  ): void;
   getDoorAtIndex(idx: number): DoorState | undefined; getAllDoors(): readonly DoorState[];
   getFloorHeight(x: number, y: number): number; getCeilHeight(x: number, y: number): number;
   sampleFloorHazard(x: number, y: number, actorZ?: number): 'lava' | 'acid' | null;
@@ -127,7 +150,11 @@ class EnemyManager {
     emitLight: (x: number, y: number, radius: number, intensity: number) => void
   ): void; // Incluye charco SpriteId.GORE_BLOOD_POOL y gibs SpriteId.GORE_GIB_PILE al morir
 }
-interface BossHudInfo { visible: boolean; phase: 1|2|3; hp: number; maxHp: number; isDying: boolean; furyPulse: number; ambientBias: number }
+interface BossHudInfo {
+  visible: boolean; name: string; phase: 1|2|3; phaseLabel: string;
+  hp: number; maxHp: number; isDying: boolean; furyPulse: number; ambientBias: number;
+  flashlightScale?: number;
+}
 ```
 
 ## 4. Combate, Billboards, Armas y Partículas (`src/combat/combatManager.ts`, `src/combat/particles.ts`)

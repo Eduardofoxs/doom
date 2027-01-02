@@ -15,19 +15,21 @@ export const DIFFICULTY_PROFILES: Record<DifficultyLevel, DifficultyProfile> = {
   recruit: {
     id: 'recruit',
     label: 'RECLUTA',
-    tagline: 'Daño enemigo reducido (-35%) y cadencia hostil moderada.',
-    enemyDamageMult: 0.65,
+    tagline: 'Terror táctico accesible: daño hostil reducido (-38%) y menor presión.',
+    enemyDamageMult: 0.62,
+    enemyHealthMult: 0.86,
     enemySpeedMult: 0.9,
     enemyCooldownMult: 1.25,
-    enemyWindupMult: 1.15,
+    enemyWindupMult: 1.16,
     playerDamageMult: 1.12,
     scoreMult: 1.0
   },
   veteran: {
     id: 'veteran',
     label: 'VETERANO',
-    tagline: 'Experiencia táctica estándar UAC. Letalidad y ritmo equilibrados.',
+    tagline: 'Survival horror táctico UAC. Hostiles blindados y cada error cuesta caro.',
     enemyDamageMult: 1.0,
+    enemyHealthMult: 1.0,
     enemySpeedMult: 1.0,
     enemyCooldownMult: 1.0,
     enemyWindupMult: 1.0,
@@ -37,11 +39,12 @@ export const DIFFICULTY_PROFILES: Record<DifficultyLevel, DifficultyProfile> = {
   nightmare: {
     id: 'nightmare',
     label: 'PESADILLA',
-    tagline: 'Hostiles hiper-agresivos (+45% daño, +18% velocidad y ráfagas rápidas).',
-    enemyDamageMult: 1.45,
-    enemySpeedMult: 1.18,
-    enemyCooldownMult: 0.72,
-    enemyWindupMult: 0.82,
+    tagline: 'Letalidad extrema (+52% daño, +28% blindaje hostil): dos impactos son mortales.',
+    enemyDamageMult: 1.52,
+    enemyHealthMult: 1.28,
+    enemySpeedMult: 1.08,
+    enemyCooldownMult: 0.78,
+    enemyWindupMult: 0.88,
     playerDamageMult: 1.0,
     scoreMult: 1.85
   }

@@ -796,6 +796,143 @@ export class ParticleSystem25D {
     }
   }
 
+  /** Rising crimson-amber sparks & dark volcanic smoke wisps emerging from telegraphing cracks or magma fissures */
+  spawnArenaCrackSparks(x: number, y: number, baseZ: number, intense = false): void {
+    const sparkN = intense ? 5 : 2;
+    for (let i = 0; i < sparkN; i++) {
+      const ang = Math.random() * Math.PI * 2;
+      const spd = 0.35 + Math.random() * (intense ? 1.8 : 0.9);
+      this.emit(
+        'spark',
+        x + (Math.random() - 0.5) * 0.72,
+        y + (Math.random() - 0.5) * 0.72,
+        baseZ + 0.04,
+        Math.cos(ang) * spd,
+        Math.sin(ang) * spd,
+        1.1 + Math.random() * (intense ? 2.6 : 1.6),
+        4.2,
+        1.3,
+        0.022 + Math.random() * 0.014,
+        (i & 1) === 0 ? this.colSparkWarm : this.colSparkEmber,
+        true,
+        0.18 + Math.random() * 0.18
+      );
+    }
+
+    if (Math.random() < (intense ? 0.75 : 0.4)) {
+      const s = 26 + ((Math.random() * 20) | 0);
+      this.emit(
+        'smoke',
+        x + (Math.random() - 0.5) * 0.55,
+        y + (Math.random() - 0.5) * 0.55,
+        baseZ + 0.06,
+        (Math.random() - 0.5) * 0.45,
+        (Math.random() - 0.5) * 0.45,
+        0.55 + Math.random() * 0.85,
+        -0.5,
+        3.5,
+        0.085 + Math.random() * 0.055,
+        this.pack(s + 14, s + 2, s),
+        false,
+        0.48 + Math.random() * 0.34
+      );
+    }
+  }
+
+  /** Tumbling 3D obsidian/basalt rock debris, crimson sparks & volcanic smoke when floor slabs or monoliths shatter */
+  spawnObsidianShatter(x: number, y: number, baseZ: number, isMonolithBlast: boolean): void {
+    const colObsidianDark = this.pack(34, 30, 42);
+    const colObsidianSlate = this.pack(56, 50, 64);
+    const colMagmaVein = this.pack(212, 42, 22);
+
+    const chunkCount = isMonolithBlast ? 20 : 11;
+    for (let i = 0; i < chunkCount; i++) {
+      const ang = Math.random() * Math.PI * 2;
+      const spd = (isMonolithBlast ? 2.1 : 1.1) + Math.random() * (isMonolithBlast ? 4.4 : 2.5);
+      const col =
+        i % 4 === 0 ? colMagmaVein : (i & 1) === 0 ? colObsidianDark : colObsidianSlate;
+      this.emit(
+        'gib_chunk',
+        x + (Math.random() - 0.5) * 0.45,
+        y + (Math.random() - 0.5) * 0.45,
+        baseZ + Math.random() * (isMonolithBlast ? 0.85 : 0.18),
+        Math.cos(ang) * spd,
+        Math.sin(ang) * spd,
+        1.5 + Math.random() * (isMonolithBlast ? 3.4 : 2.2),
+        7.6,
+        0.35,
+        0.038 + Math.random() * 0.028,
+        col,
+        i % 4 === 0,
+        0.65 + Math.random() * 0.5
+      );
+    }
+
+    const coreCount = isMonolithBlast ? 8 : 4;
+    for (let i = 0; i < coreCount; i++) {
+      const ang = Math.random() * Math.PI * 2;
+      const spd = 0.5 + Math.random() * 1.8;
+      this.emit(
+        'fire_core',
+        x + (Math.random() - 0.5) * 0.35,
+        y + (Math.random() - 0.5) * 0.35,
+        baseZ + Math.random() * (isMonolithBlast ? 0.6 : 0.15),
+        Math.cos(ang) * spd,
+        Math.sin(ang) * spd,
+        0.4 + Math.random() * 1.4,
+        -0.3,
+        6.0,
+        0.11 + Math.random() * 0.09,
+        (i & 1) === 0 ? this.colExpFireOrange : this.colExpEmberRed,
+        true,
+        0.16 + Math.random() * 0.14
+      );
+    }
+
+    const sparkCount = isMonolithBlast ? 24 : 14;
+    for (let i = 0; i < sparkCount; i++) {
+      const ang = Math.random() * Math.PI * 2;
+      const spd = 2.0 + Math.random() * (isMonolithBlast ? 5.4 : 3.6);
+      this.emit(
+        'spark',
+        x + (Math.random() - 0.5) * 0.35,
+        y + (Math.random() - 0.5) * 0.35,
+        baseZ + 0.1 + Math.random() * (isMonolithBlast ? 0.6 : 0.15),
+        Math.cos(ang) * spd,
+        Math.sin(ang) * spd,
+        1.2 + Math.random() * 3.0,
+        6.2,
+        1.15,
+        0.024 + Math.random() * 0.016,
+        i % 3 === 0 ? this.colSparkHot : this.colSparkEmber,
+        true,
+        0.22 + Math.random() * 0.24
+      );
+    }
+
+    const smokeCount = isMonolithBlast ? 12 : 7;
+    for (let i = 0; i < smokeCount; i++) {
+      const ang = Math.random() * Math.PI * 2;
+      const spd = 0.4 + Math.random() * 1.6;
+      const s = 22 + ((Math.random() * 22) | 0);
+      this.emit(
+        'smoke',
+        x + (Math.random() - 0.5) * 0.45,
+        y + (Math.random() - 0.5) * 0.45,
+        baseZ + 0.1 + Math.random() * (isMonolithBlast ? 0.55 : 0.15),
+        Math.cos(ang) * spd,
+        Math.sin(ang) * spd,
+        0.6 + Math.random() * 1.3,
+        -0.7,
+        3.4,
+        0.11 + Math.random() * 0.09,
+        this.pack(s + 10, s + 2, s + 2),
+        false,
+        0.55 + Math.random() * 0.45
+      );
+    }
+  }
+
   private emit(
     kind: ParticleVisualKind,
     x: number,

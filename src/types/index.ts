@@ -642,11 +642,64 @@ export interface DifficultyProfile {
   label: string;
   tagline: string;
   enemyDamageMult: number;
+  enemyHealthMult: number;
   enemySpeedMult: number;
   enemyCooldownMult: number;
   enemyWindupMult: number;
   playerDamageMult: number;
   scoreMult: number;
+}
+
+export type DynamicCellKind =
+  | 'telegraph_fissure'
+  | 'fissure_sinking'
+  | 'fissure_active'
+  | 'telegraph_monolith'
+  | 'monolith_rising'
+  | 'monolith_active'
+  | 'monolith_telegraph_detonate'
+  | 'monolith_collapsing';
+
+export interface DynamicCellMutation {
+  cellIdx: number;
+  gx: number;
+  gy: number;
+  kind: DynamicCellKind;
+  baseFloorH: number;
+  baseFloorTex: TextureId;
+  targetFloorH: number;
+  currentFloorH: number;
+  /** Normalized 0..1 progress within current stage */
+  progress: number;
+  stageTimer: number;
+  stageDuration: number;
+  /** Remaining active lifetime for temporary structures such as obsidian monoliths */
+  holdTimer: number;
+  seed: number;
+}
+
+export interface BossShockwaveState {
+  active: boolean;
+  id: number;
+  x: number;
+  y: number;
+  z: number;
+  currentRadius: number;
+  maxRadius: number;
+  expandSpeed: number;
+  ringThickness: number;
+  /** Maximum floor elevation affected by this low-sweeping shockwave (`<= 0.15`) */
+  maxAffectedFloorZ: number;
+  damage: number;
+  hitPlayer: boolean;
+}
+
+export interface WorldMutationEvent {
+  type: 'fissure_detonated' | 'monolith_risen' | 'monolith_exploded';
+  gx: number;
+  gy: number;
+  cellIdx: number;
+  floorZ: number;
 }
 
 export type ResolutionMode = 'auto' | 'high' | 'retro' | 'performance';

@@ -1,4 +1,5 @@
-import { EnemyArchetype, EnemyEntity, ProjectileKind } from '../types';
+import { World } from '../engine/world';
+import { EnemyArchetype, EnemyEntity, PlayerState, ProjectileKind } from '../types';
 import { EnemyManager } from './enemyManager';
 
 export type BossPhase = 1 | 2 | 3;
@@ -13,8 +14,10 @@ export interface BossHudInfo {
   isDying: boolean;
   /** 0..1 pulsating crimson arena aura during Phase 3 Fury */
   furyPulse: number;
-  /** Ambient sector light bias added during Phase 3 Fury */
+  /** Ambient sector light bias added during Phase 3 Fury or negative blackout strobe during Penumbra */
   ambientBias: number;
+  /** Optional 0..1 tactical flashlight multiplier during Phase 3 Penumbra Stalking */
+  flashlightScale?: number;
 }
 
 export interface BossEventHooks {
@@ -27,6 +30,16 @@ export interface BossEventHooks {
   ) => void;
   onBossExplosionFx: (x: number, y: number, z: number, isFinalBlast: boolean) => void;
   onBossPhaseRoar?: (phase: BossPhase) => void;
+  onSeismicTelegraph?: (duration: number, intensity: number) => void;
+  onShockwaveUnleashed?: (x: number, y: number, z: number) => void;
+  onPenumbraRepositionFx?: (
+    fromX: number,
+    fromY: number,
+    fromZ: number,
+    toX: number,
+    toY: number,
+    toZ: number
+  ) => void;
   onToast: (msg: string) => void;
   onBossDefeatedVictory: () => void;
 }
@@ -38,24 +51,47 @@ const PORTAL_SUMMON_SPOTS: readonly [number, number][] = [
   [25.5, 22.5]
 ];
 
+const PENUMBRA_AMBUSH_VANTAGES: readonly [number, number][] = [
+  [16.0, 9.5],
+  [16.0, 21.5],
+  [12.5, 12.5],
+  [19.5, 12.5],
+  [12.5, 18.5],
+  [19.5, 18.5],
+  [16.0, 15.5]
+];
+
 const PHASE_LABELS: Record<BossPhase, string> = {
-  1: 'FASE I // SOBERANO DEL PORTAL',
-  2: 'FASE II // INVOCADOR DIMENSIONAL',
-  3: 'FASE III // FURIA ABISAL'
+  1: 'FASE I // SOBERANO DE LA BRECHA',
+  2: 'FASE II // ARQUITECTO DE OBSIDIANA',
+  3: 'FASE III // PESADILLA ABISAL'
 };
 
 /**
- * Multi-Phase Controller for the Final Boss: OVERLORD MALAKOR
- * - Phase 1 (100%-65%): 5-orb infernal fan volleys while patrolling the obsidian cathedral.
- * - Phase 2 (65%-30%): Summons Imp/Spectre reinforcements, faster speed, concentrated lance volley with clear telegraph.
- * - Phase 3 (<30%): Fury Mode with pulsating crimson arena lighting & combined fan + lance barrages.
- * - Spectacular 3.3s multi-explosion death sequence leading to Campaign Victory!
+ * Multi-Phase Survival-Horror Controller for Final Boss: OVERLORD MALAKOR
+ * - Phase 1 (100%-65%): Slow, devastating 5-orb volleys + Seismic Fracture (`~1.72s` telegraph -> `-1.1` magma chasms).
+ * - Phase 2 (65%-30%): Summons reinforcements, raises & detonates 3D Obsidian Monoliths, and unleashes
+ *   Abyssal Shockwaves (`floorHeight <= 0.15`) forcing vertical combat on the Cathedral staircases & balconies.
+ * - Phase 3 (<30%): Penumbra Stalking (stroboscopic blackout reposition with directional roar + lethal fan salvo
+ *   + fresh floor fractures) alongside combined abyssal pressure.
  */
 export class BossController {
   private currentPhase: BossPhase = 1;
   private announcedWake = false;
   private summonTimer = 0;
   private volleyCounter = 0;
+
+  // Dynamic 3D Arena Special Attack Timers
+  private seismicTimer = 4.6;
+  private monolithTimer = 5.4;
+  private shockwaveTimer = 8.8;
+  private shockwaveChargeTimer = 0;
+  private penumbraCooldown = 14.5;
+  private penumbraTimer = 0;
+  private penumbraActive = false;
+  private penumbraDidTeleport = false;
+  private specialGapTimer = 0;
+  private readonly scratchCells: [number, number][] = [];
 
   // Death sequence state
   private deathSequenceStarted = false;
@@ -68,6 +104,16 @@ export class BossController {
     this.announcedWake = false;
     this.summonTimer = 0;
     this.volleyCounter = 0;
+    this.seismicTimer = 4.6;
+    this.monolithTimer = 5.4;
+    this.shockwaveTimer = 8.8;
+    this.shockwaveChargeTimer = 0;
+    this.penumbraCooldown = 14.5;
+    this.penumbraTimer = 0;
+    this.penumbraActive = false;
+    this.penumbraDidTeleport = false;
+    this.specialGapTimer = 0;
+    this.scratchCells.length = 0;
     this.deathSequenceStarted = false;
     this.deathElapsed = 0;
     this.nextExplosionAt = 0;
@@ -78,8 +124,8 @@ export class BossController {
     dt: number,
     elapsedSeconds: number,
     enemies: EnemyManager,
-    playerX: number,
-    playerY: number,
+    player: PlayerState,
+    world: World,
     hooks: BossEventHooks,
     sampleFloorZ?: (x: number, y: number) => number
   ): BossHudInfo {
@@ -94,12 +140,17 @@ export class BossController {
         maxHp: 1,
         isDying: false,
         furyPulse: 0,
-        ambientBias: 0
+        ambientBias: 0,
+        flashlightScale: 1
       };
     }
 
+    const playerX = player.x;
+    const playerY = player.y;
+
     if (!this.announcedWake && boss.aiState !== 'IDLE') {
       this.announcedWake = true;
+      this.seismicTimer = 4.2;
       hooks.onBossPhaseRoar?.(1);
       hooks.onToast('⚠ OVERLORD MALAKOR HA DESPERTADO ⚠');
     }
@@ -110,9 +161,11 @@ export class BossController {
         this.deathSequenceStarted = true;
         this.deathElapsed = 0;
         this.nextExplosionAt = 0.05;
+        this.shockwaveChargeTimer = 0;
+        this.penumbraActive = false;
+        world.triggerMonolithDetonationTelegraph(0.55);
         hooks.onToast('¡NÚCLEO DE MALAKOR FRACTURADO! COLAPSANDO PORTAL...');
 
-        // Vaporize all remaining summoned minions as Malakor's link shatters!
         for (const minion of enemies.enemies) {
           if (minion.summoned && minion.aiState !== 'DEAD') {
             minion.hp = 0;
@@ -147,7 +200,8 @@ export class BossController {
         maxHp: boss.maxHp,
         isDying: true,
         furyPulse: Math.max(0, 0.55 - this.deathElapsed * 0.16),
-        ambientBias: Math.round(Math.sin(this.deathElapsed * 24) * 6)
+        ambientBias: Math.round(Math.sin(this.deathElapsed * 24) * 6),
+        flashlightScale: 1
       };
     }
 
@@ -156,44 +210,76 @@ export class BossController {
 
     if (hpRatio < 0.65 && this.currentPhase === 1) {
       this.currentPhase = 2;
-      boss.speedScale = 1.34;
-      boss.cooldownScale = 0.8;
-      boss.windupScale = 1.08;
+      boss.speedScale = 1.22;
+      boss.cooldownScale = 0.85;
+      boss.windupScale = 1.02;
       this.summonReinforcements(enemies, playerX, playerY, 2, hooks, sampleFloorZ);
-      this.summonTimer = 11.5;
+      this.summonTimer = 14.5;
+      this.monolithTimer = 1.8;
+      this.shockwaveTimer = 5.6;
       hooks.onBossPhaseRoar?.(2);
-      hooks.onToast('⚠ MALAKOR FASE II // INVOCANDO REFUERZOS DE LA BRECHA ⚠');
+      hooks.onToast('⚠ FASE II // MALAKOR ELEVA MONOLITOS DE OBSIDIANA ⚠');
     }
 
     if (hpRatio < 0.3 && this.currentPhase < 3) {
       this.currentPhase = 3;
-      boss.speedScale = 1.58;
-      boss.cooldownScale = 0.62;
-      boss.windupScale = 0.84;
-      this.summonReinforcements(enemies, playerX, playerY, 3, hooks, sampleFloorZ);
-      this.summonTimer = 10.0;
-      hooks.onBossPhaseRoar?.(3);
-      hooks.onToast('⚠ ¡ALERTA CRÍTICA! MALAKOR EN MODO FURIA ABISAL ⚠');
+      boss.speedScale = 1.38;
+      boss.cooldownScale = 0.74;
+      boss.windupScale = 0.9;
+      if (enemies.getActiveSummonCount() < 2) {
+        this.summonReinforcements(enemies, playerX, playerY, 2, hooks, sampleFloorZ);
+      }
+      this.summonTimer = 13.5;
+      this.beginPenumbraStalking(hooks);
     }
 
-    // Periodic reinforcement waves in Phases 2 & 3 (capped so arena stays fair & fast)
-    if (this.currentPhase >= 2 && boss.aiState !== 'IDLE') {
-      this.summonTimer -= dt;
-      if (this.summonTimer <= 0) {
-        this.summonTimer = this.currentPhase === 3 ? 10.5 : 13.0;
-        if (enemies.getActiveSummonCount() < 4) {
-          this.summonReinforcements(enemies, playerX, playerY, 2, hooks, sampleFloorZ);
+    if (boss.aiState !== 'IDLE' && !player.isDead) {
+      this.specialGapTimer = Math.max(0, this.specialGapTimer - dt);
+
+      // 1. Phase 3 Penumbra Stalking Sequence (Stroboscopic Blackout + Reposition + Fan Barrage + Floor Rupture)
+      if (this.penumbraActive) {
+        this.updatePenumbraStalking(dt, boss, player, world, hooks);
+      } else {
+        // 2. Active Abyssal Shockwave Pre-Slam Charge (`1.85s` warning to climb staircases!)
+        if (this.shockwaveChargeTimer > 0) {
+          this.shockwaveChargeTimer -= dt;
+          boss.velX *= Math.max(0, 1 - dt * 8);
+          boss.velY *= Math.max(0, 1 - dt * 8);
+
+          if (this.shockwaveChargeTimer <= 0) {
+            this.shockwaveChargeTimer = 0;
+            const originX = Math.max(12.2, Math.min(19.8, boss.x));
+            const originY = Math.max(9.2, Math.min(21.8, boss.y));
+            world.spawnAbyssalShockwave(originX, originY, 0.0, 16.5, 4.35, 48, 0.15);
+            hooks.onShockwaveUnleashed?.(originX, originY, 0.0);
+            this.specialGapTimer = 2.6;
+          }
+        } else {
+          this.updateArenaSpecialAttacks(dt, boss, player, enemies, world, hooks, sampleFloorZ);
         }
       }
     }
 
-    // Phase 3 Fury pulsating red arena lighting
+    // Atmosphere & Lighting Modulation (Phase 3 Penumbra Blackout Strobe vs Crimson Fury Pulse)
     let furyPulse = 0;
     let ambientBias = 0;
-    if (this.currentPhase === 3 && boss.aiState !== 'IDLE') {
-      const wave = 0.5 + 0.5 * Math.sin(elapsedSeconds * 5.6);
-      furyPulse = 0.1 + wave * 0.22;
-      ambientBias = Math.round(-3 + wave * 8);
+    let flashlightScale = 1.0;
+
+    if (this.penumbraActive) {
+      const strobeWave =
+        Math.sin(elapsedSeconds * 31.0) + 0.65 * Math.cos(elapsedSeconds * 53.0);
+      const flashBeat = strobeWave > 0.78;
+      ambientBias = flashBeat ? -7 : -19;
+      furyPulse = flashBeat ? 0.36 : 0.06;
+      flashlightScale = flashBeat ? 0.76 : 0.34;
+    } else if (this.shockwaveChargeTimer > 0) {
+      const chargeT = 1.0 - this.shockwaveChargeTimer / 1.85;
+      furyPulse = 0.16 + chargeT * 0.28;
+      ambientBias = Math.round(chargeT * 6);
+    } else if (this.currentPhase === 3 && boss.aiState !== 'IDLE') {
+      const wave = 0.5 + 0.5 * Math.sin(elapsedSeconds * 4.8);
+      furyPulse = 0.12 + wave * 0.22;
+      ambientBias = Math.round(-4 + wave * 8);
     }
 
     return {
@@ -205,11 +291,317 @@ export class BossController {
       maxHp: boss.maxHp,
       isDying: false,
       furyPulse,
-      ambientBias
+      ambientBias,
+      flashlightScale
     };
   }
 
-  /** Executes phase-specific projectile patterns when Overlord Malakor completes windup */
+  private updateArenaSpecialAttacks(
+    dt: number,
+    boss: EnemyEntity,
+    player: PlayerState,
+    enemies: EnemyManager,
+    world: World,
+    hooks: BossEventHooks,
+    sampleFloorZ?: (x: number, y: number) => number
+  ): void {
+    // Periodic reinforcement waves in Phases 2 & 3 (strictly capped at <= 3 so combat stays tactical)
+    if (this.currentPhase >= 2) {
+      this.summonTimer -= dt;
+      if (this.summonTimer <= 0) {
+        this.summonTimer = this.currentPhase === 3 ? 13.5 : 16.0;
+        if (enemies.getActiveSummonCount() < 3) {
+          this.summonReinforcements(enemies, player.x, player.y, 1, hooks, sampleFloorZ);
+        }
+      }
+    }
+
+    // Phase 3 Periodic Penumbra Stalking
+    if (this.currentPhase === 3) {
+      this.penumbraCooldown -= dt;
+      if (this.penumbraCooldown <= 0 && this.specialGapTimer <= 0) {
+        this.penumbraCooldown = 16.0;
+        this.beginPenumbraStalking(hooks);
+        return;
+      }
+    }
+
+    // Attack 3: Abyssal Shockwave (Phase 2 & 3 — forces climbing staircases & elevated platforms)
+    if (this.currentPhase >= 2) {
+      this.shockwaveTimer -= dt;
+      if (this.shockwaveTimer <= 0 && this.specialGapTimer <= 0) {
+        this.shockwaveTimer = this.currentPhase === 3 ? 12.8 : 15.2;
+        this.shockwaveChargeTimer = 1.85;
+        this.specialGapTimer = 3.2;
+        hooks.onBossPhaseRoar?.(this.currentPhase);
+        hooks.onSeismicTelegraph?.(1.85, 1.0);
+        hooks.onToast('⚠ ONDA ABISAL — ¡SUBE A LAS ESCALINATAS Y PLATAFORMAS! ⚠');
+        return;
+      }
+    }
+
+    // Attack 2: 3D Obsidian Monoliths (Phase 2 & 3 — line-of-sight blocking & shrapnel detonation)
+    if (this.currentPhase >= 2) {
+      this.monolithTimer -= dt;
+      if (this.monolithTimer <= 0 && this.specialGapTimer <= 0) {
+        const activeMonoliths = world.getActiveMonolithCount();
+        if (activeMonoliths >= 2) {
+          // Command active monoliths to overload and detonate into 3D obsidian shrapnel!
+          const detCount = world.triggerMonolithDetonationTelegraph(1.32);
+          if (detCount > 0) {
+            this.monolithTimer = this.currentPhase === 3 ? 7.8 : 9.6;
+            this.specialGapTimer = 2.0;
+            hooks.onSeismicTelegraph?.(1.25, 0.78);
+            hooks.onToast('⚠ ¡MONOLITOS DE OBSIDIANA EN SOBRECARGA! ⚠');
+            return;
+          }
+        } else {
+          const spawned = this.castObsidianMonoliths(boss, player, world);
+          this.monolithTimer = spawned > 0 ? (this.currentPhase === 3 ? 8.2 : 10.2) : 3.5;
+          if (spawned > 0) {
+            this.specialGapTimer = 2.1;
+            hooks.onSeismicTelegraph?.(1.48, 0.82);
+            hooks.onToast('⚠ EMERGEN MONOLITOS DE OBSIDIANA ⚠');
+            return;
+          }
+        }
+      }
+    }
+
+    // Attack 1: Seismic Fracture (Phase 1, 2 & 3 — `~1.72s` telegraph -> `-1.1` magma chasms)
+    this.seismicTimer -= dt;
+    if (this.seismicTimer <= 0 && this.specialGapTimer <= 0) {
+      const count = this.castSeismicFracture(boss, player, world);
+      this.seismicTimer =
+        count > 0
+          ? this.currentPhase === 1
+            ? 8.8
+            : this.currentPhase === 2
+              ? 9.4
+              : 8.2
+          : 2.8;
+      if (count > 0) {
+        this.specialGapTimer = 2.2;
+        hooks.onSeismicTelegraph?.(1.72, 0.92);
+        hooks.onToast('⚠ FRACTURA SÍSMICA — ¡EL SUELO SE QUIEBRA! ⚠');
+      }
+    }
+  }
+
+  private beginPenumbraStalking(hooks: BossEventHooks): void {
+    this.penumbraActive = true;
+    this.penumbraTimer = 0;
+    this.penumbraDidTeleport = false;
+    this.shockwaveChargeTimer = 0;
+    this.penumbraCooldown = 16.5;
+    this.specialGapTimer = 3.2;
+    hooks.onBossPhaseRoar?.(3);
+    hooks.onSeismicTelegraph?.(1.5, 0.85);
+    hooks.onToast('⚠ ¡ACECHO EN PENUMBRA! MALAKOR SE OCULTA EN LA OSCURIDAD ⚠');
+  }
+
+  private updatePenumbraStalking(
+    dt: number,
+    boss: EnemyEntity,
+    player: PlayerState,
+    world: World,
+    hooks: BossEventHooks
+  ): void {
+    this.penumbraTimer += dt;
+    boss.velX *= Math.max(0, 1 - dt * 10);
+    boss.velY *= Math.max(0, 1 - dt * 10);
+
+    // Mid-blackout reposition + directional abyssal roar from new ambush angle!
+    if (!this.penumbraDidTeleport && this.penumbraTimer >= 0.58) {
+      this.penumbraDidTeleport = true;
+      const prevX = boss.x;
+      const prevY = boss.y;
+      const prevZ = boss.floorZ;
+
+      let bestSpot: [number, number] | null = null;
+      let bestScore = -1e9;
+      const shift = world.map.widthShift;
+
+      for (let i = 0; i < PENUMBRA_AMBUSH_VANTAGES.length; i++) {
+        const cand = PENUMBRA_AMBUSH_VANTAGES[i];
+        const gx = cand[0] | 0;
+        const gy = cand[1] | 0;
+        const idx = (gy << shift) + gx;
+        if (world.getDynamicMutationAt(idx) !== undefined) continue;
+        if (world.isWallOrClosedDoor(gx, gy)) continue;
+
+        const dToPlayer = Math.hypot(cand[0] - player.x, cand[1] - player.y);
+        const dFromPrev = Math.hypot(cand[0] - prevX, cand[1] - prevY);
+        if (dToPlayer < 5.4) continue;
+
+        // Prefer a dramatic new flank ~7.5..12.5m from player and far from old spot
+        const idealDistBias = -Math.abs(dToPlayer - 9.5) * 1.4;
+        const score = dFromPrev * 1.25 + idealDistBias;
+        if (score > bestScore) {
+          bestScore = score;
+          bestSpot = [cand[0], cand[1]];
+        }
+      }
+
+      if (bestSpot) {
+        const newZ = Math.max(0, world.getFloorHeight(bestSpot[0], bestSpot[1]));
+        boss.x = bestSpot[0];
+        boss.y = bestSpot[1];
+        boss.floorZ = newZ;
+        boss.zOffset = newZ;
+        boss.vz = 0;
+        boss.angle = Math.atan2(player.y - boss.y, player.x - boss.x);
+        hooks.onPenumbraRepositionFx?.(prevX, prevY, prevZ, boss.x, boss.y, newZ);
+      }
+      hooks.onBossPhaseRoar?.(3);
+    }
+
+    // Climax: emerge from darkness unleashing slow, devastating wide fan volley + fresh seismic floor fracture!
+    if (this.penumbraTimer >= 1.58) {
+      this.penumbraActive = false;
+      this.penumbraTimer = 0;
+      const aimAngle = Math.atan2(player.y - boss.y, player.x - boss.x);
+      boss.angle = aimAngle;
+      boss.aiState = 'CHASE';
+      boss.attackCooldown = 1.65;
+
+      for (const off of [-0.52, -0.39, -0.26, -0.13, 0, 0.13, 0.26, 0.39, 0.52]) {
+        hooks.onFireProjectile(boss, 'hell_bolt', aimAngle + off, 5.9, 44);
+      }
+      for (const off of [-0.07, 0.07]) {
+        hooks.onFireProjectile(boss, 'boss_orb', aimAngle + off, 7.4, 52);
+      }
+
+      const fractured = this.castSeismicFracture(boss, player, world);
+      if (fractured > 0) {
+        hooks.onSeismicTelegraph?.(1.72, 0.95);
+      }
+    }
+  }
+
+  /** Builds phase-appropriate tectonic fault lines / crosses across the central 0.0 cathedral floor */
+  private castSeismicFracture(boss: EnemyEntity, player: PlayerState, world: World): number {
+    this.scratchCells.length = 0;
+
+    // Anchor target inside the central lower pit [11..20] x [8..23] along the player's combat lane
+    const targetX = Math.max(12, Math.min(19, Math.round(player.x)));
+    const targetY = Math.max(8, Math.min(22, Math.round(player.y)));
+
+    if (this.currentPhase === 1) {
+      // Phase 1: 5-cell fault line extending from Malakor toward the player's lane
+      const dx = player.x - boss.x;
+      const dy = player.y - boss.y;
+      const dist = Math.hypot(dx, dy) || 1;
+      const ux = dx / dist;
+      const uy = dy / dist;
+
+      for (let step = 2; step <= 8 && this.scratchCells.length < 5; step++) {
+        const gx = Math.round(boss.x + ux * step - 0.5);
+        const gy = Math.round(boss.y + uy * step - 0.5);
+        this.pushUniqueScratchCell(gx, gy);
+      }
+      // Fallback horizontal/vertical fault across target lane if player is on high balcony
+      if (this.scratchCells.length < 3) {
+        for (let k = -2; k <= 2; k++) {
+          this.pushUniqueScratchCell(targetX + k, targetY);
+        }
+      }
+    } else if (this.currentPhase === 2) {
+      // Phase 2: 7-cell Tectonic Cross (`+`) fracturing the central combat lane
+      let cx = targetX;
+      let cy = targetY;
+      // Offset away from the raised 0.24 central dais [14..17, 14..17] onto 0.0 floor
+      if (cx >= 14 && cx <= 17 && cy >= 14 && cy <= 17) {
+        cy = player.y < 15.5 ? 11 : 20;
+      }
+      this.pushUniqueScratchCell(cx, cy);
+      this.pushUniqueScratchCell(cx - 1, cy);
+      this.pushUniqueScratchCell(cx + 1, cy);
+      this.pushUniqueScratchCell(cx - 2, cy);
+      this.pushUniqueScratchCell(cx + 2, cy);
+      this.pushUniqueScratchCell(cx, cy - 1);
+      this.pushUniqueScratchCell(cx, cy + 1);
+    } else {
+      // Phase 3: 8-cell Abyssal X / Twin Fault Line tearing across the arena
+      let cy = targetY;
+      if (cy >= 14 && cy <= 17) {
+        cy = player.y < 15.5 ? 10 : 21;
+      }
+      for (let gx = 12; gx <= 19; gx++) {
+        if (gx === 15 || gx === 16) continue; // Leave a narrow tactical gap to reward reading!
+        this.pushUniqueScratchCell(gx, cy);
+      }
+      this.pushUniqueScratchCell(targetX, cy - 1);
+      this.pushUniqueScratchCell(targetX, cy + 1);
+    }
+
+    const maxActive = this.currentPhase === 1 ? 14 : this.currentPhase === 2 ? 17 : 20;
+    return world.telegraphSeismicFissure(
+      this.scratchCells,
+      player.x,
+      player.y,
+      boss.x,
+      boss.y,
+      1.72,
+      maxActive
+    );
+  }
+
+  /** Selects 2–3 tactical positions to raise 3D Obsidian Monoliths cutting firing lanes */
+  private castObsidianMonoliths(boss: EnemyEntity, player: PlayerState, world: World): number {
+    this.scratchCells.length = 0;
+
+    const midX = boss.x + (player.x - boss.x) * 0.52;
+    const midY = boss.y + (player.y - boss.y) * 0.52;
+    const cx = Math.max(12, Math.min(19, midX | 0));
+    const cy = Math.max(8, Math.min(22, midY | 0));
+
+    const dx = player.x - boss.x;
+    const dy = player.y - boss.y;
+    const len = Math.hypot(dx, dy) || 1;
+    const perpX = Math.round(-dy / len);
+    const perpY = Math.round(dx / len);
+
+    this.pushUniqueScratchCell(cx, cy);
+    this.pushUniqueScratchCell(cx + perpX * 2, cy + perpY * 2);
+    this.pushUniqueScratchCell(cx - perpX * 2, cy - perpY * 2);
+    if (this.currentPhase === 3) {
+      this.pushUniqueScratchCell(
+        Math.max(12, Math.min(19, (player.x | 0) + perpX)),
+        Math.max(8, Math.min(22, (player.y | 0) + perpY))
+      );
+    }
+
+    // Cap batch to 3 monoliths max
+    if (this.scratchCells.length > 3) {
+      this.scratchCells.length = 3;
+    }
+
+    return world.telegraphObsidianMonoliths(
+      this.scratchCells,
+      player.x,
+      player.y,
+      boss.x,
+      boss.y,
+      1.48,
+      1.58,
+      this.currentPhase === 3 ? 6.8 : 8.2
+    );
+  }
+
+  private pushUniqueScratchCell(gx: number, gy: number): void {
+    if (gx < 11 || gx > 20 || gy < 7 || gy > 23) return;
+    for (let i = 0; i < this.scratchCells.length; i++) {
+      if (this.scratchCells[i][0] === gx && this.scratchCells[i][1] === gy) return;
+    }
+    this.scratchCells.push([gx, gy]);
+  }
+
+  /**
+   * Executes phase-specific projectile patterns when Overlord Malakor completes windup.
+   * Projectiles travel at slow, legible survival-horror speeds (illuminating 3D hallways)
+   * while hitting with devastating lethality!
+   */
   executeBossVolley(
     boss: EnemyEntity,
     angleToTarget: number,
@@ -218,34 +610,34 @@ export class BossController {
     this.volleyCounter++;
 
     if (this.currentPhase === 1) {
-      // Phase 1: 5-orb infernal fan volley
-      for (const off of [-0.32, -0.16, 0, 0.16, 0.32]) {
+      // Phase 1: Slow, readable, high-lethality 5-orb infernal fan volley
+      for (const off of [-0.34, -0.17, 0, 0.17, 0.34]) {
         const kind: ProjectileKind = off === 0 ? 'boss_orb' : 'hell_bolt';
-        hooks.onFireProjectile(boss, kind, angleToTarget + off, 10.6, 22);
+        hooks.onFireProjectile(boss, kind, angleToTarget + off, 6.05, off === 0 ? 48 : 42);
       }
       return;
     }
 
     if (this.currentPhase === 2) {
-      // Phase 2: Alternates concentrated high-velocity singularity lance & 5-orb wide fan
+      // Phase 2: Alternates heavy 3-orb singularity lance & wide 5-orb fan
       if (this.volleyCounter % 2 === 1) {
-        for (const off of [-0.045, 0, 0.045]) {
-          hooks.onFireProjectile(boss, 'boss_orb', angleToTarget + off, 14.6, 25);
+        for (const off of [-0.055, 0, 0.055]) {
+          hooks.onFireProjectile(boss, 'boss_orb', angleToTarget + off, 8.15, 50);
         }
       } else {
-        for (const off of [-0.36, -0.18, 0, 0.18, 0.36]) {
-          hooks.onFireProjectile(boss, 'hell_bolt', angleToTarget + off, 11.6, 22);
+        for (const off of [-0.38, -0.19, 0, 0.19, 0.38]) {
+          hooks.onFireProjectile(boss, 'hell_bolt', angleToTarget + off, 6.45, 44);
         }
       }
       return;
     }
 
-    // Phase 3 (FURY): Combined wide 7-orb fan + high-speed twin singularity lance!
-    for (const off of [-0.45, -0.3, -0.15, 0, 0.15, 0.3, 0.45]) {
-      hooks.onFireProjectile(boss, 'hell_bolt', angleToTarget + off, 11.8, 22);
+    // Phase 3 (NIGHTMARE FURY): Wide 7-orb fan + twin heavy singularity orbs (still legible & dodgeable!)
+    for (const off of [-0.46, -0.31, -0.16, 0, 0.16, 0.31, 0.46]) {
+      hooks.onFireProjectile(boss, 'hell_bolt', angleToTarget + off, 6.65, 44);
     }
-    for (const off of [-0.035, 0.035]) {
-      hooks.onFireProjectile(boss, 'boss_orb', angleToTarget + off, 15.2, 26);
+    for (const off of [-0.045, 0.045]) {
+      hooks.onFireProjectile(boss, 'boss_orb', angleToTarget + off, 8.45, 52);
     }
   }
 
@@ -259,7 +651,6 @@ export class BossController {
   ): void {
     for (let i = 0; i < count; i++) {
       const spot = PORTAL_SUMMON_SPOTS[(this.volleyCounter + i) % PORTAL_SUMMON_SPOTS.length];
-      // Pick Imp or Floating Spectre
       const arch: EnemyArchetype = i % 2 === 0 ? 'imp' : 'spectre';
       const ang = Math.atan2(playerY - spot[1], playerX - spot[0]);
       const floorZ = sampleFloorZ ? sampleFloorZ(spot[0], spot[1]) : 0;

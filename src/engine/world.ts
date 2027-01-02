@@ -1,16 +1,20 @@
 import { ProceduralSoundEngine } from '../audio/soundEngine';
 import {
   BarrelEntity,
+  BossShockwaveState,
   DOOR_CODE,
   DoorKind,
   DoorState,
+  DynamicCellMutation,
   EnemyEntity,
   InteractionFocus,
   InteractionResult,
   KeyColor,
   LevelMap,
+  PlayerState,
   TerminalLog,
-  TextureId
+  TextureId,
+  WorldMutationEvent
 } from '../types';
 
 const DOOR_SPEED = 2.2;
@@ -31,10 +35,30 @@ const FALLBACK_TERMINAL_LOG: TerminalLog = {
   body: 'Sistemas de soporte vital operando en modo de emergencia. Brecha dimensional activa en niveles inferiores.'
 };
 
+interface PristineMapSnapshot {
+  wallGrid: Uint8Array;
+  floorGrid: Uint8Array;
+  floorHeightGrid: Float32Array;
+  lowerWallGrid: Uint8Array;
+}
+
+const MAX_SHOCKWAVE_SLOTS = 3;
+const BFS_DIRS: readonly [number, number][] = [
+  [1, 0],
+  [-1, 0],
+  [0, 1],
+  [0, -1]
+];
+
 export class World {
+  private static readonly pristineSnapshots = new WeakMap<LevelMap, PristineMapSnapshot>();
+
   map!: LevelMap;
-  /** Original wallGrid snapshot so flipped EXIT_SWITCH tiles restore on mission retry */
+  /** Original grid snapshots so switches, fissures & monoliths restore 100% cleanly on retry/menu */
   private baseWallGrid!: Uint8Array;
+  private baseFloorGrid!: Uint8Array;
+  private baseFloorHeightGrid!: Float32Array;
+  private baseLowerWallGrid!: Uint8Array;
   /** Direct flat lookup table indexed by (y << widthShift) + x for O(1) DDA access */
   private doorGrid: (DoorState | undefined)[] = [];
   private readonly doors: DoorState[] = [];
@@ -43,7 +67,35 @@ export class World {
   private readonly discoveredSecrets = new Set<number>();
   private sound: ProceduralSoundEngine | null = null;
 
+  /** Live Level 4 arena dynamic cell mutations (seismic magma fissures & rising obsidian monoliths) */
+  private readonly dynamicMutations: DynamicCellMutation[] = [];
+  private dynamicLookup: (DynamicCellMutation | undefined)[] = [];
+  private mutationVersion = 1;
+  private nextShockwaveId = 1;
+  private readonly shockwaves: BossShockwaveState[] = [];
+
+  /** Zero-GC scratch buffers for Anti-Softlock BFS path verification */
+  private readonly bfsBlockedMask = new Uint8Array(1024);
+  private readonly bfsVisited = new Uint8Array(1024);
+  private readonly bfsQueue = new Int16Array(1024);
+
   constructor(map: LevelMap) {
+    for (let i = 0; i < MAX_SHOCKWAVE_SLOTS; i++) {
+      this.shockwaves.push({
+        active: false,
+        id: 0,
+        x: 0,
+        y: 0,
+        z: 0,
+        currentRadius: 0,
+        maxRadius: 1,
+        expandSpeed: 4,
+        ringThickness: 0.55,
+        maxAffectedFloorZ: 0.15,
+        damage: 45,
+        hitPlayer: false
+      });
+    }
     this.loadMap(map);
   }
 
@@ -51,12 +103,41 @@ export class World {
     this.sound = sound;
   }
 
-  /** Loads a new campaign sector map and initializes all doors, secrets & fog of war */
+  /** Loads a new campaign sector map and initializes all doors, secrets & pristine geometry baselines */
   loadMap(map: LevelMap): void {
+    if (this.map && this.baseFloorHeightGrid) {
+      this.restoreBaseGeometry();
+    }
+
+    let snap = World.pristineSnapshots.get(map);
+    if (!snap) {
+      snap = {
+        wallGrid: new Uint8Array(map.wallGrid),
+        floorGrid: new Uint8Array(map.floorGrid),
+        floorHeightGrid: new Float32Array(map.floorHeightGrid),
+        lowerWallGrid: new Uint8Array(map.lowerWallGrid)
+      };
+      World.pristineSnapshots.set(map, snap);
+    } else {
+      map.wallGrid.set(snap.wallGrid);
+      map.floorGrid.set(snap.floorGrid);
+      map.floorHeightGrid.set(snap.floorHeightGrid);
+      map.lowerWallGrid.set(snap.lowerWallGrid);
+    }
+
     this.map = map;
-    this.baseWallGrid = new Uint8Array(map.wallGrid);
-    this.exploredGrid = new Uint8Array(map.width * map.height);
-    this.doorGrid = new Array(map.width * map.height);
+    this.baseWallGrid = new Uint8Array(snap.wallGrid);
+    this.baseFloorGrid = new Uint8Array(snap.floorGrid);
+    this.baseFloorHeightGrid = new Float32Array(snap.floorHeightGrid);
+    this.baseLowerWallGrid = new Uint8Array(snap.lowerWallGrid);
+
+    const cellTotal = map.width * map.height;
+    this.exploredGrid = new Uint8Array(cellTotal);
+    this.doorGrid = new Array(cellTotal);
+    this.dynamicLookup = new Array(cellTotal);
+    this.dynamicMutations.length = 0;
+    this.clearShockwaves();
+    this.mutationVersion++;
     this.doors.length = 0;
     this.discoveredSecrets.clear();
 
@@ -86,9 +167,27 @@ export class World {
     }
   }
 
-  /** Resets all doors, secret walls, exit switches & fog-of-war on mission retry */
-  reset(): void {
+  /** Restores original level floor heights, floor textures, lower walls & switches cleanly */
+  restoreBaseGeometry(): void {
+    if (!this.map || !this.baseWallGrid) return;
     this.map.wallGrid.set(this.baseWallGrid);
+    this.map.floorGrid.set(this.baseFloorGrid);
+    this.map.floorHeightGrid.set(this.baseFloorHeightGrid);
+    this.map.lowerWallGrid.set(this.baseLowerWallGrid);
+
+    if (this.dynamicMutations.length > 0) {
+      for (let i = 0; i < this.dynamicMutations.length; i++) {
+        this.dynamicLookup[this.dynamicMutations[i].cellIdx] = undefined;
+      }
+      this.dynamicMutations.length = 0;
+    }
+    this.clearShockwaves();
+    this.mutationVersion++;
+  }
+
+  /** Resets all doors, secret walls, exit switches, dynamic boss mutations & fog-of-war on mission retry */
+  reset(): void {
+    this.restoreBaseGeometry();
     this.exploredGrid.fill(0);
     this.discoveredSecrets.clear();
 
@@ -97,6 +196,78 @@ export class World {
       d.openOffset = 0;
       d.status = 'closed';
       d.holdTimer = 0;
+    }
+  }
+
+  getBaseFloorHeight(cellIdx: number): number {
+    return this.baseFloorHeightGrid[cellIdx] ?? 0;
+  }
+
+  getBaseFloorTexture(cellIdx: number): TextureId {
+    return (this.baseFloorGrid[cellIdx] ?? TextureId.FLOOR_METAL) as TextureId;
+  }
+
+  getMutationVersion(): number {
+    return this.mutationVersion;
+  }
+
+  getDynamicMutations(): readonly DynamicCellMutation[] {
+    return this.dynamicMutations;
+  }
+
+  getDynamicMutationAt(cellIdx: number): DynamicCellMutation | undefined {
+    return this.dynamicLookup[cellIdx];
+  }
+
+  /** True when `(gx, gy)` has broken open into a sunken magma chasm (`fissure_sinking` or `fissure_active`) */
+  isDynamicFissureSunkenAt(gx: number, gy: number): boolean {
+    if (gx < 0 || gx >= this.map.width || gy < 0 || gy >= this.map.height) return false;
+    const m = this.dynamicLookup[(gy << this.map.widthShift) + gx];
+    return Boolean(m && (m.kind === 'fissure_sinking' || m.kind === 'fissure_active'));
+  }
+
+  getActiveShockwaves(): readonly BossShockwaveState[] {
+    return this.shockwaves;
+  }
+
+  hasActiveArenaEffects(): boolean {
+    if (this.dynamicMutations.length > 0) return true;
+    for (let i = 0; i < this.shockwaves.length; i++) {
+      if (this.shockwaves[i].active) return true;
+    }
+    return false;
+  }
+
+  getActiveFissureCount(): number {
+    let count = 0;
+    for (let i = 0; i < this.dynamicMutations.length; i++) {
+      const k = this.dynamicMutations[i].kind;
+      if (k === 'telegraph_fissure' || k === 'fissure_sinking' || k === 'fissure_active') {
+        count++;
+      }
+    }
+    return count;
+  }
+
+  getActiveMonolithCount(): number {
+    let count = 0;
+    for (let i = 0; i < this.dynamicMutations.length; i++) {
+      const k = this.dynamicMutations[i].kind;
+      if (
+        k === 'telegraph_monolith' ||
+        k === 'monolith_rising' ||
+        k === 'monolith_active' ||
+        k === 'monolith_telegraph_detonate'
+      ) {
+        count++;
+      }
+    }
+    return count;
+  }
+
+  private clearShockwaves(): void {
+    for (let i = 0; i < this.shockwaves.length; i++) {
+      this.shockwaves[i].active = false;
     }
   }
 
@@ -549,6 +720,572 @@ export class World {
           message: 'ESCLUSA DE SALIDA ACTIVADA // SELLANDO SECTOR'
         };
       }
+    }
+  }
+
+  // =========================================================================
+  // LEVEL 4 DYNAMIC 3D ARENA MUTATIONS & ANTI-SOFTLOCK SAFETY
+  // =========================================================================
+
+  /**
+   * Hard geometric protection mask for Level 4 ("El Trono de la Brecha"):
+   * Protects player spawn, antechamber, Grand Blast Door entry apron, north/south cross-routes,
+   * ALL 6 Grand Staircases + their landing cells, both Elevated Battle Balconies, and map pickup cells.
+   */
+  private isArenaCellEligibleForMutation(gx: number, gy: number): boolean {
+    const map = this.map;
+    if (gx < 11 || gx > 20 || gy < 7 || gy > 23) return false;
+
+    // Protect Grand Blast Door (16,5) entry apron (rows 6..7, cols 15..17)
+    if (gx >= 15 && gx <= 17 && gy <= 7) return false;
+
+    // Protect staircase landing cells for NW, W-Center, SW, NE, E-Center, and SE staircases
+    if ((gx === 11 || gx === 20) && (gy === 7 || gy === 15 || gy === 23)) {
+      return false;
+    }
+
+    const idx = (gy << map.widthShift) + gx;
+    if (this.dynamicLookup[idx] !== undefined) return false;
+    if (this.baseWallGrid[idx] !== TextureId.NONE) return false;
+    if (map.doorKindGrid[idx] !== DOOR_CODE.NONE) return false;
+    if (map.stairGrid[idx] !== 0) return false;
+    if (this.baseFloorGrid[idx] === TextureId.LAVA || this.baseFloorGrid[idx] === TextureId.ACID) {
+      return false;
+    }
+
+    // Never sink or block cells containing map-placed pickups so 100% Item completion stays reachable
+    for (let i = 0; i < map.pickups.length; i++) {
+      const p = map.pickups[i];
+      if ((p.x | 0) === gx && (p.y | 0) === gy) return false;
+    }
+
+    return true;
+  }
+
+  /**
+   * Zero-GC BFS connectivity check guaranteeing that even if `extraBlockedCellIdx` is mutated,
+   * there remains a continuous walkable non-hazard path from the arena threshold `(16, 6)`
+   * to BOTH the West Elevated Balcony `(7, 15)` AND the East Elevated Balcony `(24, 15)`,
+   * AND that the player's current cell is never walled off from that escape network!
+   */
+  private verifyArenaEscapePaths(
+    extraBlockedCellIdx: number,
+    playerX: number,
+    playerY: number
+  ): boolean {
+    const map = this.map;
+    const w = map.width;
+    const h = map.height;
+    const shift = map.widthShift;
+    const total = w * h;
+    if (total > 1024) return true;
+
+    const blocked = this.bfsBlockedMask;
+    const visited = this.bfsVisited;
+    const queue = this.bfsQueue;
+    blocked.fill(0);
+    visited.fill(0);
+
+    for (let i = 0; i < this.dynamicMutations.length; i++) {
+      blocked[this.dynamicMutations[i].cellIdx] = 1;
+    }
+    if (extraBlockedCellIdx >= 0 && extraBlockedCellIdx < total) {
+      blocked[extraBlockedCellIdx] = 1;
+    }
+
+    const startIdx = (6 << shift) + 16; // Inside Grand Blast Door threshold
+    if (this.baseWallGrid[startIdx] !== TextureId.NONE) return true;
+
+    let head = 0;
+    let tail = 0;
+    visited[startIdx] = 1;
+    queue[tail++] = startIdx;
+
+    while (head < tail) {
+      const curr = queue[head++];
+      const cx = curr & (w - 1);
+      const cy = curr >> shift;
+      const currH = this.baseFloorHeightGrid[curr];
+
+      for (let d = 0; d < 4; d++) {
+        const nx = cx + BFS_DIRS[d][0];
+        const ny = cy + BFS_DIRS[d][1];
+        if (nx < 1 || nx >= w - 1 || ny < 6 || ny > 28) continue;
+
+        const nIdx = (ny << shift) + nx;
+        if (visited[nIdx] || blocked[nIdx]) continue;
+        if (this.baseWallGrid[nIdx] !== TextureId.NONE && map.doorKindGrid[nIdx] === DOOR_CODE.NONE) {
+          continue;
+        }
+        if (this.baseFloorGrid[nIdx] === TextureId.LAVA || this.baseFloorGrid[nIdx] === TextureId.ACID) {
+          continue;
+        }
+        const nextH = this.baseFloorHeightGrid[nIdx];
+        if (Math.abs(nextH - currH) > MAX_STEP_HEIGHT + 0.02) continue;
+
+        visited[nIdx] = 1;
+        queue[tail++] = nIdx;
+      }
+    }
+
+    const westBalconyIdx = (15 << shift) + 7;
+    const eastBalconyIdx = (15 << shift) + 24;
+    if (!visited[westBalconyIdx] || !visited[eastBalconyIdx]) {
+      return false;
+    }
+
+    // If the player is inside the arena on a walkable non-blocked tile, ensure they stay connected!
+    const pgx = playerX | 0;
+    const pgy = playerY | 0;
+    if (pgx >= 2 && pgx <= 29 && pgy >= 6 && pgy <= 28) {
+      const pIdx = (pgy << shift) + pgx;
+      if (
+        !blocked[pIdx] &&
+        this.baseWallGrid[pIdx] === TextureId.NONE &&
+        this.baseFloorGrid[pIdx] !== TextureId.LAVA &&
+        !visited[pIdx]
+      ) {
+        return false;
+      }
+    }
+
+    return true;
+  }
+
+  /** Heals the oldest active magma fissures when creating new fractures beyond `maxActive` */
+  private recycleOldestFissuresIfNeeded(incomingCount: number, maxActive: number): void {
+    let activeFissures = this.getActiveFissureCount();
+    if (activeFissures + incomingCount <= maxActive) return;
+
+    let restoredAny = false;
+    for (let i = 0; i < this.dynamicMutations.length && activeFissures + incomingCount > maxActive; ) {
+      const m = this.dynamicMutations[i];
+      if (m.kind === 'fissure_active') {
+        this.map.floorHeightGrid[m.cellIdx] = m.baseFloorH;
+        this.map.floorGrid[m.cellIdx] = m.baseFloorTex;
+        this.map.lowerWallGrid[m.cellIdx] = this.baseLowerWallGrid[m.cellIdx];
+        this.dynamicLookup[m.cellIdx] = undefined;
+        this.dynamicMutations.splice(i, 1);
+        activeFissures--;
+        restoredAny = true;
+        continue;
+      }
+      i++;
+    }
+    if (restoredAny) {
+      this.mutationVersion++;
+    }
+  }
+
+  /**
+   * Telegraphs a batch of Seismic Fracture cells (`~1.7s` glowing cracks before shattering to `-1.1` LAVA).
+   * Enforces Anti-Softlock protection & live BFS escape path verification for every accepted cell.
+   */
+  telegraphSeismicFissure(
+    cells: readonly [number, number][],
+    playerX: number,
+    playerY: number,
+    bossX: number,
+    bossY: number,
+    telegraphSec = 1.72,
+    maxActiveFissures = 18
+  ): number {
+    this.recycleOldestFissuresIfNeeded(cells.length, maxActiveFissures);
+
+    const shift = this.map.widthShift;
+    const bossGx = bossX | 0;
+    const bossGy = bossY | 0;
+    let accepted = 0;
+
+    for (let i = 0; i < cells.length; i++) {
+      const [gx, gy] = cells[i];
+      if (Math.abs(gx - bossGx) <= 0 && Math.abs(gy - bossGy) <= 0) continue;
+      if (!this.isArenaCellEligibleForMutation(gx, gy)) continue;
+
+      const idx = (gy << shift) + gx;
+      const baseH = this.baseFloorHeightGrid[idx];
+      // Restrict sinking chasms to the main 0.0 cathedral floor so raised 0.24 dais moldings never float
+      if (Math.abs(baseH) > 0.03) continue;
+      if (!this.verifyArenaEscapePaths(idx, playerX, playerY)) continue;
+      const baseTex = this.baseFloorGrid[idx] as TextureId;
+      const mut: DynamicCellMutation = {
+        cellIdx: idx,
+        gx,
+        gy,
+        kind: 'telegraph_fissure',
+        baseFloorH: baseH,
+        baseFloorTex: baseTex,
+        targetFloorH: -1.1,
+        currentFloorH: baseH,
+        progress: 0,
+        stageTimer: 0,
+        stageDuration: Math.max(0.5, telegraphSec),
+        holdTimer: 0,
+        seed: ((gx * 73856093) ^ (gy * 19349663)) & 0x7fffffff
+      };
+      this.dynamicMutations.push(mut);
+      this.dynamicLookup[idx] = mut;
+      accepted++;
+    }
+
+    if (accepted > 0) {
+      this.mutationVersion++;
+    }
+    return accepted;
+  }
+
+  /**
+   * Telegraphs rising 3D Obsidian Monoliths that physically elevate `floorHeightGrid` to block sightlines,
+   * partition the arena, and later detonate into telegraphed 3D obsidian shrapnel.
+   */
+  telegraphObsidianMonoliths(
+    cells: readonly [number, number][],
+    playerX: number,
+    playerY: number,
+    bossX: number,
+    bossY: number,
+    telegraphSec = 1.48,
+    pillarHeight = 1.58,
+    holdDuration = 8.4
+  ): number {
+    const shift = this.map.widthShift;
+    let accepted = 0;
+
+    for (let i = 0; i < cells.length; i++) {
+      const [gx, gy] = cells[i];
+      const cx = gx + 0.5;
+      const cy = gy + 0.5;
+      // Avoid spawning directly underneath Malakor or on the exact tile center of the player
+      if (Math.hypot(cx - bossX, cy - bossY) < 1.25) continue;
+      if (Math.hypot(cx - playerX, cy - playerY) < 0.85) continue;
+      if (!this.isArenaCellEligibleForMutation(gx, gy)) continue;
+
+      const idx = (gy << shift) + gx;
+      if (!this.verifyArenaEscapePaths(idx, playerX, playerY)) continue;
+
+      const baseH = this.baseFloorHeightGrid[idx];
+      const baseTex = this.baseFloorGrid[idx] as TextureId;
+      const mut: DynamicCellMutation = {
+        cellIdx: idx,
+        gx,
+        gy,
+        kind: 'telegraph_monolith',
+        baseFloorH: baseH,
+        baseFloorTex: baseTex,
+        targetFloorH: baseH + pillarHeight,
+        currentFloorH: baseH,
+        progress: 0,
+        stageTimer: 0,
+        stageDuration: Math.max(0.5, telegraphSec),
+        holdTimer: holdDuration,
+        seed: ((gx * 83492791) ^ (gy * 2971215073)) & 0x7fffffff
+      };
+      this.dynamicMutations.push(mut);
+      this.dynamicLookup[idx] = mut;
+      accepted++;
+    }
+
+    if (accepted > 0) {
+      this.mutationVersion++;
+    }
+    return accepted;
+  }
+
+  /** Commands all currently risen Obsidian Monoliths to enter their pre-explosion telegraph state */
+  triggerMonolithDetonationTelegraph(telegraphSec = 1.32): number {
+    let triggered = 0;
+    for (let i = 0; i < this.dynamicMutations.length; i++) {
+      const m = this.dynamicMutations[i];
+      if (m.kind === 'monolith_active') {
+        m.kind = 'monolith_telegraph_detonate';
+        m.stageTimer = 0;
+        m.stageDuration = Math.max(0.45, telegraphSec);
+        m.progress = 0;
+        triggered++;
+      }
+    }
+    if (triggered > 0) {
+      this.mutationVersion++;
+    }
+    return triggered;
+  }
+
+  /** Spawns an expanding 3D crimson fire shockwave ring sweeping across low ground (`floorHeight <= 0.15`) */
+  spawnAbyssalShockwave(
+    x: number,
+    y: number,
+    z: number,
+    maxRadius = 15.6,
+    expandSpeed = 4.4,
+    damage = 48,
+    maxAffectedFloorZ = 0.15
+  ): void {
+    let slot = this.shockwaves[0];
+    for (let i = 0; i < this.shockwaves.length; i++) {
+      if (!this.shockwaves[i].active) {
+        slot = this.shockwaves[i];
+        break;
+      }
+    }
+    slot.active = true;
+    slot.id = this.nextShockwaveId++;
+    slot.x = x;
+    slot.y = y;
+    slot.z = z;
+    slot.currentRadius = 0.72;
+    slot.maxRadius = maxRadius;
+    slot.expandSpeed = expandSpeed;
+    slot.ringThickness = 0.56;
+    slot.maxAffectedFloorZ = maxAffectedFloorZ;
+    slot.damage = damage;
+    slot.hitPlayer = false;
+  }
+
+  /**
+   * Advances all dynamic Level 4 floor fractures, rising/exploding obsidian monoliths & abyssal shockwaves,
+   * updating `floorHeightGrid` & `floorGrid` smoothly in real time without per-frame GC.
+   */
+  updateDynamicMutations(
+    dt: number,
+    player: PlayerState,
+    enemies: readonly EnemyEntity[],
+    outEvents: WorldMutationEvent[]
+  ): void {
+    outEvents.length = 0;
+
+    for (let i = 0; i < this.shockwaves.length; i++) {
+      const sw = this.shockwaves[i];
+      if (!sw.active) continue;
+      sw.currentRadius += sw.expandSpeed * dt;
+      if (sw.currentRadius >= sw.maxRadius) {
+        sw.active = false;
+      }
+    }
+
+    if (this.dynamicMutations.length === 0) return;
+
+    const fHGrid = this.map.floorHeightGrid;
+    const fTexGrid = this.map.floorGrid;
+
+    for (let i = this.dynamicMutations.length - 1; i >= 0; i--) {
+      const m = this.dynamicMutations[i];
+
+      switch (m.kind) {
+        case 'telegraph_fissure': {
+          m.stageTimer += dt;
+          m.progress = Math.min(1, m.stageTimer / m.stageDuration);
+          if (m.stageTimer >= m.stageDuration) {
+            m.kind = 'fissure_sinking';
+            m.stageTimer = 0;
+            m.stageDuration = 0.36;
+            m.progress = 0;
+            fTexGrid[m.cellIdx] = TextureId.LAVA;
+            this.map.lowerWallGrid[m.cellIdx] = TextureId.OBSIDIAN;
+            this.mutationVersion++;
+            outEvents.push({
+              type: 'fissure_detonated',
+              gx: m.gx,
+              gy: m.gy,
+              cellIdx: m.cellIdx,
+              floorZ: m.baseFloorH
+            });
+          }
+          break;
+        }
+
+        case 'fissure_sinking': {
+          m.stageTimer += dt;
+          const p = Math.min(1, m.stageTimer / m.stageDuration);
+          m.progress = p;
+          const dropEase = p * p;
+          m.currentFloorH = m.baseFloorH + (m.targetFloorH - m.baseFloorH) * dropEase;
+          fHGrid[m.cellIdx] = m.currentFloorH;
+          if (p >= 1) {
+            m.currentFloorH = m.targetFloorH;
+            fHGrid[m.cellIdx] = m.targetFloorH;
+            m.kind = 'fissure_active';
+            m.stageTimer = 0;
+            m.progress = 1;
+            this.mutationVersion++;
+          }
+          break;
+        }
+
+        case 'fissure_active': {
+          m.stageTimer += dt;
+          fHGrid[m.cellIdx] = m.targetFloorH;
+          fTexGrid[m.cellIdx] = TextureId.LAVA;
+          break;
+        }
+
+        case 'telegraph_monolith': {
+          m.stageTimer += dt;
+          m.progress = Math.min(1, m.stageTimer / m.stageDuration);
+          if (m.stageTimer >= m.stageDuration) {
+            m.kind = 'monolith_rising';
+            m.stageTimer = 0;
+            m.stageDuration = 0.52;
+            m.progress = 0;
+            this.map.lowerWallGrid[m.cellIdx] = TextureId.OBSIDIAN;
+            this.ejectActorsFromMonolithFootprint(m.gx, m.gy, player, enemies);
+            this.mutationVersion++;
+            outEvents.push({
+              type: 'monolith_risen',
+              gx: m.gx,
+              gy: m.gy,
+              cellIdx: m.cellIdx,
+              floorZ: m.baseFloorH
+            });
+          }
+          break;
+        }
+
+        case 'monolith_rising': {
+          m.stageTimer += dt;
+          const p = Math.min(1, m.stageTimer / m.stageDuration);
+          m.progress = p;
+          const riseEase = 1 - Math.pow(1 - p, 3);
+          m.currentFloorH = m.baseFloorH + (m.targetFloorH - m.baseFloorH) * riseEase;
+          this.ejectActorsFromMonolithFootprint(m.gx, m.gy, player, enemies);
+          fHGrid[m.cellIdx] = m.currentFloorH;
+          if (p >= 1) {
+            m.currentFloorH = m.targetFloorH;
+            fHGrid[m.cellIdx] = m.targetFloorH;
+            m.kind = 'monolith_active';
+            m.stageTimer = 0;
+            m.progress = 1;
+            this.mutationVersion++;
+          }
+          break;
+        }
+
+        case 'monolith_active': {
+          m.stageTimer += dt;
+          m.holdTimer -= dt;
+          fHGrid[m.cellIdx] = m.targetFloorH;
+          if (m.holdTimer <= 0) {
+            m.kind = 'monolith_telegraph_detonate';
+            m.stageTimer = 0;
+            m.stageDuration = 1.32;
+            m.progress = 0;
+            this.mutationVersion++;
+          }
+          break;
+        }
+
+        case 'monolith_telegraph_detonate': {
+          m.stageTimer += dt;
+          m.progress = Math.min(1, m.stageTimer / m.stageDuration);
+          if (m.stageTimer >= m.stageDuration) {
+            m.kind = 'monolith_collapsing';
+            m.stageTimer = 0;
+            m.stageDuration = 0.26;
+            m.progress = 0;
+            this.mutationVersion++;
+            outEvents.push({
+              type: 'monolith_exploded',
+              gx: m.gx,
+              gy: m.gy,
+              cellIdx: m.cellIdx,
+              floorZ: m.baseFloorH
+            });
+          }
+          break;
+        }
+
+        case 'monolith_collapsing': {
+          m.stageTimer += dt;
+          const p = Math.min(1, m.stageTimer / m.stageDuration);
+          m.progress = p;
+          m.currentFloorH = m.targetFloorH + (m.baseFloorH - m.targetFloorH) * (p * p);
+          fHGrid[m.cellIdx] = m.currentFloorH;
+          if (p >= 1) {
+            fHGrid[m.cellIdx] = m.baseFloorH;
+            fTexGrid[m.cellIdx] = m.baseFloorTex;
+            this.map.lowerWallGrid[m.cellIdx] = this.baseLowerWallGrid[m.cellIdx];
+            this.dynamicLookup[m.cellIdx] = undefined;
+            this.dynamicMutations.splice(i, 1);
+            this.mutationVersion++;
+          }
+          break;
+        }
+      }
+    }
+  }
+
+  /** Pushes overlapping ground actors out of a rising monolith footprint so nobody gets wedged or lifted onto the spire */
+  private ejectActorsFromMonolithFootprint(
+    gx: number,
+    gy: number,
+    player: PlayerState,
+    enemies: readonly EnemyEntity[]
+  ): void {
+    const cx = gx + 0.5;
+    const cy = gy + 0.5;
+
+    const pushOut = (
+      x: number,
+      y: number,
+      rad: number,
+      applyPos: (nx: number, ny: number, dirX: number, dirY: number) => void
+    ): void => {
+      if (x <= gx - rad || x >= gx + 1 + rad || y <= gy - rad || y >= gy + 1 + rad) {
+        return;
+      }
+      const dx = x - cx;
+      const dy = y - cy;
+
+      // Prefer pushing toward an unobstructed adjacent cell
+      let bestDirX = Math.abs(dx) >= Math.abs(dy) ? (dx >= 0 ? 1 : -1) : 0;
+      let bestDirY = bestDirX === 0 ? (dy >= 0 ? 1 : -1) : 0;
+      const testIdx = ((gy + bestDirY) << this.map.widthShift) + (gx + bestDirX);
+      if (
+        this.isWallOrClosedDoor(gx + bestDirX, gy + bestDirY) ||
+        this.dynamicLookup[testIdx] !== undefined
+      ) {
+        for (let d = 0; d < 4; d++) {
+          const cdx = BFS_DIRS[d][0];
+          const cdy = BFS_DIRS[d][1];
+          const cIdx = ((gy + cdy) << this.map.widthShift) + (gx + cdx);
+          if (
+            !this.isWallOrClosedDoor(gx + cdx, gy + cdy) &&
+            this.dynamicLookup[cIdx] === undefined
+          ) {
+            bestDirX = cdx;
+            bestDirY = cdy;
+            break;
+          }
+        }
+      }
+
+      let nx = x;
+      let ny = y;
+      if (bestDirX !== 0) {
+        nx = bestDirX > 0 ? gx + 1 + rad + 0.03 : gx - rad - 0.03;
+      } else {
+        ny = bestDirY > 0 ? gy + 1 + rad + 0.03 : gy - rad - 0.03;
+      }
+      applyPos(nx, ny, bestDirX, bestDirY);
+    };
+
+    if (!player.isDead) {
+      pushOut(player.x, player.y, player.radius, (nx, ny, dirX, dirY) => {
+        player.x = nx;
+        player.y = ny;
+        player.velX += dirX * 2.2;
+        player.velY += dirY * 2.2;
+      });
+    }
+
+    for (let i = 0; i < enemies.length; i++) {
+      const e = enemies[i];
+      if (e.aiState === 'DEAD') continue;
+      pushOut(e.x, e.y, e.radius, (nx, ny, dirX, dirY) => {
+        e.x = nx;
+        e.y = ny;
+        e.velX += dirX * 1.8;
+        e.velY += dirY * 1.8;
+      });
     }
   }
 

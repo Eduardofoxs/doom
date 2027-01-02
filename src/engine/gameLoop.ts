@@ -667,6 +667,7 @@ export class GameLoop {
 
   stop(): void {
     this.abortBossCinematicIfActive();
+    this.world.restoreBaseGeometry();
     this.running = false;
     this.paused = false;
     this.pausedForTransition = false;

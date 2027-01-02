@@ -30,7 +30,8 @@ import {
   TextureId,
   VisorBloodDrop,
   WeaponId,
-  WeaponRuntimeState
+  WeaponRuntimeState,
+  WorldMutationEvent
 } from '../types';
 import { DIFFICULTY_PROFILES } from '../ui/saveSystem';
 import { ParticleSystem25D } from './particles';
@@ -121,6 +122,8 @@ export class CombatManager {
   private mapItemsTotal = 0;
   private mapItemsCollected = 0;
   private hazardTickTimer = 0;
+  private volcanicUpdraftCooldown = 0;
+  private readonly mutationEvents: WorldMutationEvent[] = [];
   private sound: ProceduralSoundEngine | null = null;
   private difficulty: DifficultyProfile = DIFFICULTY_PROFILES.veteran;
   private devFlags: DevFlags = {
@@ -179,6 +182,8 @@ export class CombatManager {
     };
     this.activeFloorHazard = null;
     this.hazardTickTimer = 0;
+    this.volcanicUpdraftCooldown = 0;
+    this.mutationEvents.length = 0;
 
     this.particles.clear();
     this.projectiles.length = 0;
@@ -560,8 +565,8 @@ export class CombatManager {
       dt,
       elapsedSeconds,
       this.enemies,
-      player.x,
-      player.y,
+      player,
+      world,
       {
         onFireProjectile: (b, kind, ang, spd, dmg) => {
           const scaledDmg = Math.max(1, Math.round(dmg * this.difficulty.enemyDamageMult));
@@ -583,6 +588,22 @@ export class CombatManager {
         onBossPhaseRoar: (phase) => {
           this.sound?.playBossRoar(phase);
         },
+        onSeismicTelegraph: (duration, intensity) => {
+          this.sound?.playSeismicRumble(duration, intensity);
+          this.addShake(0.22 * intensity, Math.min(0.45, duration * 0.35));
+        },
+        onShockwaveUnleashed: (sx, sy, sz) => {
+          this.sound?.playAbyssalShockwavePulse();
+          this.addShake(0.82, 0.48);
+          this.spawnTransientLight(sx, sy, 14.5, 20, 0.42);
+          this.particles.spawnObsidianShatter(sx, sy, sz + 0.12, false);
+        },
+        onPenumbraRepositionFx: (fromX, fromY, fromZ, toX, toY, toZ) => {
+          this.particles.spawnObsidianShatter(fromX, fromY, fromZ + 0.55, false);
+          this.particles.spawnArenaCrackSparks(toX, toY, toZ + 0.35, true);
+          this.spawnTransientLight(toX, toY, 7.5, 14, 0.32);
+          this.addShake(0.32, 0.22);
+        },
         onToast: (msg) => {
           toastMessage = msg;
         },
@@ -592,6 +613,9 @@ export class CombatManager {
       },
       (sx, sy) => world.getFloorHeight(sx, sy)
     );
+
+    // 5.5 Advance real-time Level 4 dynamic 3D arena mutations, monolith detonations & abyssal shockwaves
+    this.updateDynamicArenaCombat(dt, player, world, enemyCallbacks);
 
     // 6. Advance flying 2.5D projectiles
     this.updateProjectiles(dt, player, world, enemyCallbacks);
@@ -628,10 +652,10 @@ export class CombatManager {
     }
 
     this.hazardTickTimer += dt;
-    const interval = hazard === 'lava' ? 0.5 : 0.58;
+    const interval = hazard === 'lava' ? 0.48 : 0.58;
     if (this.hazardTickTimer >= interval) {
       this.hazardTickTimer = 0;
-      const baseDmg = hazard === 'lava' ? 10 : 6;
+      const baseDmg = hazard === 'lava' ? 15 : 8;
       const dmg = Math.max(1, Math.round(baseDmg * this.difficulty.enemyDamageMult));
       const label =
         hazard === 'lava' ? 'MAGMA INCANDESCENTE' : 'LODO ÃCIDO RADIACTIVO';
@@ -827,7 +851,7 @@ export class CombatManager {
     this.enemies.alertBySound(
       player.x,
       player.y,
-      spec.id === WeaponId.CHAINSAW ? 7.5 : 16.5,
+      spec.id === WeaponId.CHAINSAW ? 6.5 : 13.2,
       world
     );
 
@@ -1235,7 +1259,7 @@ export class CombatManager {
   ): void {
     const dirX = Math.cos(angle);
     const dirY = Math.sin(angle);
-    const maxRange = 22;
+    const maxRange = 13.2;
     const attackerSpec = ENEMY_SPECS[attacker.archetype];
     const startZ = attacker.zOffset + attackerSpec.scale * 0.66;
 
@@ -2356,6 +2380,11 @@ export class CombatManager {
       fx.flashlightPower = Math.min(1, fx.flashlightPower + dt * 4.5);
     }
 
+    const penumbraScale = this.bossHudInfo.flashlightScale ?? 1.0;
+    if (penumbraScale < 0.99) {
+      fx.flashlightPower = Math.min(fx.flashlightPower, penumbraScale);
+    }
+
     // Decay & slowly drip visor blood droplets
     for (let i = fx.visorDrops.length - 1; i >= 0; i--) {
       const d = fx.visorDrops[i];
@@ -2571,24 +2600,24 @@ export class CombatManager {
 
       switch (pr.kind) {
         case 'bfg':
-          lightRad = 8.8;
-          lightInt = 14;
+          lightRad = 9.0;
+          lightInt = 14.5;
           break;
         case 'imp_fireball':
-          lightRad = 4.5;
-          lightInt = 8;
+          lightRad = 5.4;
+          lightInt = 9.5;
           break;
         case 'spectre_orb':
-          lightRad = 4.8;
-          lightInt = 9;
+          lightRad = 5.6;
+          lightInt = 10.5;
           break;
         case 'hell_bolt':
-          lightRad = 5.2;
-          lightInt = 10;
+          lightRad = 6.0;
+          lightInt = 11.8;
           break;
         case 'boss_orb':
-          lightRad = 6.8;
-          lightInt = 13;
+          lightRad = 7.6;
+          lightInt = 15.0;
           break;
         case 'plasma':
           break;
@@ -2636,6 +2665,241 @@ export class CombatManager {
         return SpriteId.WPN_PLASMA;
       case 'weapon_bfg':
         return SpriteId.WPN_BFG;
+    }
+  }
+
+  /**
+   * Coordinates real-time Level 4 dynamic arena mutations (`World`) with 3D particles, audio,
+   * obsidian monolith shrapnel AoE, Abyssal Shockwave verticality checks (`floorHeight <= 0.15`),
+   * and volcanic thermal geyser ejection so `-1.1` magma chasms can never softlock the player.
+   */
+  private updateDynamicArenaCombat(
+    dt: number,
+    player: PlayerState,
+    world: World,
+    enemyCb: Pick<EnemyAttackCallbacks, 'onSpawnBloodBurst' | 'onSpawnGibBurst' | 'onDropPickup'>
+  ): void {
+    if (this.volcanicUpdraftCooldown > 0) {
+      this.volcanicUpdraftCooldown = Math.max(0, this.volcanicUpdraftCooldown - dt);
+    }
+
+    world.updateDynamicMutations(dt, player, this.enemies.enemies, this.mutationEvents);
+
+    // 1. Discrete Mutation Transition Events (Fracture Collapse, Monolith Emergence, Monolith Explosion)
+    if (this.mutationEvents.length > 0) {
+      let playedFractureSfx = false;
+      let playedRiseSfx = false;
+      let playedExplodeSfx = false;
+
+      for (let i = 0; i < this.mutationEvents.length; i++) {
+        const ev = this.mutationEvents[i];
+        const cx = ev.gx + 0.5;
+        const cy = ev.gy + 0.5;
+        const distToPlayer = Math.hypot(player.x - cx, player.y - cy);
+
+        // Detonate any intact barrel sitting on a fracturing or rising cell
+        for (let bIdx = 0; bIdx < this.barrels.length; bIdx++) {
+          const b = this.barrels[bIdx];
+          if (b.status === 'intact' && (b.x | 0) === ev.gx && (b.y | 0) === ev.gy) {
+            this.damageBarrel(b, 999, false);
+          }
+        }
+
+        if (ev.type === 'fissure_detonated') {
+          if (!playedFractureSfx) {
+            playedFractureSfx = true;
+            this.sound?.playRockFractureCollapse(distToPlayer);
+            this.addShake(0.62, 0.36);
+          }
+          this.particles.spawnObsidianShatter(cx, cy, ev.floorZ + 0.06, false);
+          this.spawnTransientLight(cx, cy, 6.2, 14, 0.28);
+
+          // Heavy seismic shatter damage if player ignored the 1.72s crack telegraph!
+          if (
+            !player.isDead &&
+            Math.abs(player.x - cx) <= 0.64 &&
+            Math.abs(player.y - cy) <= 0.64 &&
+            Math.abs(player.z - ev.floorZ) <= 0.42
+          ) {
+            const dmg = Math.max(1, Math.round(38 * this.difficulty.enemyDamageMult));
+            this.applyPlayerDamage(player, dmg, cx, cy, 3.4, 'FRACTURA SÍSMICA');
+          }
+        } else if (ev.type === 'monolith_risen') {
+          if (!playedRiseSfx) {
+            playedRiseSfx = true;
+            this.sound?.playObsidianMonolithRise(false, distToPlayer);
+            this.addShake(0.38, 0.26);
+          }
+          this.particles.spawnArenaCrackSparks(cx, cy, ev.floorZ + 0.1, true);
+        } else if (ev.type === 'monolith_exploded') {
+          if (!playedExplodeSfx) {
+            playedExplodeSfx = true;
+            this.sound?.playObsidianMonolithRise(true, distToPlayer);
+            this.addShake(0.68, 0.34);
+          }
+          this.particles.spawnObsidianShatter(cx, cy, ev.floorZ + 0.68, true);
+          this.spawnTransientLight(cx, cy, 7.8, 16, 0.3);
+
+          // Telegraphed 3D Obsidian Shrapnel AoE (blocked by permanent cover walls)
+          const shrapnelRadius = 3.25;
+          if (!player.isDead && distToPlayer < shrapnelRadius) {
+            if (
+              this.enemies.hasLineOfSight(
+                cx,
+                cy,
+                player.x,
+                player.y,
+                world,
+                ev.floorZ + 0.78,
+                player.eyeZ
+              )
+            ) {
+              const falloff = 1.0 - (distToPlayer / shrapnelRadius) * 0.65;
+              const dmg = Math.max(1, Math.round(44 * falloff * this.difficulty.enemyDamageMult));
+              this.applyPlayerDamage(
+                player,
+                dmg,
+                cx,
+                cy,
+                3.8 * falloff,
+                'ESCOMBROS DE OBSIDIANA'
+              );
+            }
+          }
+
+          for (let eIdx = 0; eIdx < this.enemies.enemies.length; eIdx++) {
+            const e = this.enemies.enemies[eIdx];
+            if (e.aiState === 'DEAD' || e.isBoss) continue;
+            const ed = Math.hypot(e.x - cx, e.y - cy);
+            if (ed < shrapnelRadius) {
+              const falloff = 1.0 - ed / shrapnelRadius;
+              const kx = ed > 0.01 ? (e.x - cx) / ed : 1;
+              const ky = ed > 0.01 ? (e.y - cy) / ed : 0;
+              this.enemies.damageEnemy(e, 95 * falloff, kx, ky, 5.2 * falloff, 'barrel', enemyCb);
+            }
+          }
+        }
+      }
+    }
+
+    if (!world.hasActiveArenaEffects()) return;
+
+    // 2. Continuous Telegraph Sparks,Tremors & Magma Fissure Embers
+    const muts = world.getDynamicMutations();
+    let anyTelegraphActive = false;
+    for (let i = 0; i < muts.length; i++) {
+      const m = muts[i];
+      const cx = m.gx + 0.5;
+      const cy = m.gy + 0.5;
+
+      if (m.kind === 'telegraph_fissure' || m.kind === 'telegraph_monolith') {
+        anyTelegraphActive = true;
+        if (Math.random() < dt * (3.5 + m.progress * 9.5)) {
+          this.particles.spawnArenaCrackSparks(cx, cy, m.baseFloorH, m.progress > 0.65);
+        }
+      } else if (m.kind === 'monolith_telegraph_detonate') {
+        anyTelegraphActive = true;
+        if (Math.random() < dt * (5.5 + m.progress * 11)) {
+          this.particles.spawnArenaCrackSparks(cx, cy, m.baseFloorH + 0.85, true);
+        }
+      } else if (m.kind === 'fissure_active') {
+        if (Math.random() < dt * 1.8) {
+          this.particles.spawnArenaCrackSparks(cx, cy, m.targetFloorH + 0.08, false);
+        }
+      }
+    }
+
+    if (anyTelegraphActive) {
+      this.addShake(0.11, 0.08);
+    }
+
+    // 3. Expanding 3D Abyssal Shockwave Ring vs Low Floor (`floorHeight <= 0.15`)
+    const shockwaves = world.getActiveShockwaves();
+    for (let i = 0; i < shockwaves.length; i++) {
+      const sw = shockwaves[i];
+      if (!sw.active) continue;
+
+      if (Math.random() < dt * 26) {
+        const ang = Math.random() * Math.PI * 2;
+        this.particles.spawnArenaCrackSparks(
+          sw.x + Math.cos(ang) * sw.currentRadius,
+          sw.y + Math.sin(ang) * sw.currentRadius,
+          sw.z + 0.05,
+          true
+        );
+      }
+
+      if (!sw.hitPlayer && !player.isDead) {
+        const horizDist = Math.hypot(player.x - sw.x, player.y - sw.y);
+        if (Math.abs(horizDist - sw.currentRadius) <= sw.ringThickness * 0.56) {
+          // Mandatory Verticality: climbing staircases (z >= 0.36) or elevated balconies (z = 0.72) dodges cleanly!
+          if (player.z <= sw.maxAffectedFloorZ) {
+            sw.hitPlayer = true;
+            const dmg = Math.max(1, Math.round(sw.damage * this.difficulty.enemyDamageMult));
+            this.applyPlayerDamage(
+              player,
+              dmg,
+              sw.x,
+              sw.y,
+              4.2,
+              'ONDA DE CHOQUE ABISAL'
+            );
+            player.vz = Math.max(player.vz, 3.1);
+          }
+        }
+      }
+    }
+
+    // 4. Anti-Softlock Volcanic Magma Updraft: if player falls into a `-1.1` fissure, scorch & blast back out!
+    const pgx = player.x | 0;
+    const pgy = player.y | 0;
+    if (
+      !player.isDead &&
+      this.volcanicUpdraftCooldown <= 0 &&
+      player.z <= -0.68 &&
+      world.isDynamicFissureSunkenAt(pgx, pgy)
+    ) {
+      this.volcanicUpdraftCooldown = 0.55;
+      const burnDmg = Math.max(1, Math.round(22 * this.difficulty.enemyDamageMult));
+      this.applyPlayerDamage(player, burnDmg, pgx + 0.5, pgy + 0.5, 0, 'FOSA DE MAGMA ABISAL');
+
+      // Launch upward above 0.0 floor and nudge toward nearest intact non-fissure tile
+      player.vz = 6.8;
+      const escapeDirs: readonly [number, number][] = [
+        [1, 0],
+        [-1, 0],
+        [0, 1],
+        [0, -1]
+      ];
+      for (let d = 0; d < 4; d++) {
+        const nx = pgx + escapeDirs[d][0];
+        const ny = pgy + escapeDirs[d][1];
+        if (!world.isWallOrClosedDoor(nx, ny) && !world.isDynamicFissureSunkenAt(nx, ny)) {
+          player.velX = escapeDirs[d][0] * 3.2;
+          player.velY = escapeDirs[d][1] * 3.2;
+          break;
+        }
+      }
+      this.particles.spawnObsidianShatter(player.x, player.y, -0.95, false);
+      this.sound?.playLandingThud(0.95);
+    }
+
+    // 5. Incinerate non-boss ground enemies knocked into `-1.1` magma chasms; keep Malakor on solid footing
+    for (let i = 0; i < this.enemies.enemies.length; i++) {
+      const e = this.enemies.enemies[i];
+      if (e.aiState === 'DEAD') continue;
+      const egx = e.x | 0;
+      const egy = e.y | 0;
+      if (!world.isDynamicFissureSunkenAt(egx, egy)) continue;
+
+      if (e.isBoss && e.floorZ < -0.15) {
+        e.floorZ = 0;
+        e.zOffset = 0;
+        e.vz = 0;
+      } else if (!e.isBoss && !ENEMY_SPECS[e.archetype].floating && e.floorZ <= -0.82) {
+        this.particles.spawnObsidianShatter(e.x, e.y, e.floorZ + 0.2, false);
+        this.enemies.damageEnemy(e, e.hp + 999, 0, 0, 0, 'barrel', enemyCb, true);
+      }
     }
   }
 }
