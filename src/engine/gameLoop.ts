@@ -1,4 +1,3 @@
-import { FirstPersonWeaponRenderer } from '../assets/weaponSprites';
 import { ProceduralSoundEngine } from '../audio/soundEngine';
 import { CombatManager } from '../combat/combatManager';
 import { EnemyManager } from '../entities/enemyManager';
@@ -60,7 +59,6 @@ export class GameLoop {
   private readonly enemies: EnemyManager;
   private readonly combat: CombatManager;
   private readonly renderer: ThreeRenderer;
-  private readonly weaponRenderer: FirstPersonWeaponRenderer;
   private readonly automap: AutomapOverlay;
   private readonly input: InputManager;
   private readonly sound: ProceduralSoundEngine;
@@ -97,7 +95,6 @@ export class GameLoop {
     enemies: EnemyManager,
     combat: CombatManager,
     renderer: ThreeRenderer,
-    weaponRenderer: FirstPersonWeaponRenderer,
     automap: AutomapOverlay,
     input: InputManager,
     sound: ProceduralSoundEngine,
@@ -110,7 +107,6 @@ export class GameLoop {
     this.enemies = enemies;
     this.combat = combat;
     this.renderer = renderer;
-    this.weaponRenderer = weaponRenderer;
     this.automap = automap;
     this.input = input;
     this.sound = sound;
@@ -614,19 +610,11 @@ export class GameLoop {
       this.combat.getDynamicLights(),
       this.combat.bossHudInfo.ambientBias,
       this.combat.screenFx.flashlightPower,
-      this.combat.particles.getActiveCount() > 0
+      this.combat.particles.getActiveCount() > 0,
+      this.combat.getProjectiles(),
+      this.combat.weaponState,
+      0
     );
-
-    if (this.combat.weaponState.switchOffset < 0.99) {
-      this.weaponRenderer.render(
-        this.renderer.getContext(),
-        this.renderer.getWidth(),
-        this.renderer.getHeight(),
-        this.player.state,
-        this.combat.weaponState,
-        this.elapsedSeconds
-      );
-    }
   }
 
   private syncSectorMusic(): void {
@@ -708,19 +696,11 @@ export class GameLoop {
           this.combat.getDynamicLights(),
           this.bossCinematic.getAmbientBias(),
           this.bossCinematic.getFlashlightPower(),
-          this.combat.particles.getActiveCount() > 0
+          this.combat.particles.getActiveCount() > 0,
+          this.combat.getProjectiles(),
+          this.combat.weaponState,
+          dt
         );
-
-        if (this.combat.weaponState.switchOffset < 0.99) {
-          this.weaponRenderer.render(
-            this.renderer.getContext(),
-            this.renderer.getWidth(),
-            this.renderer.getHeight(),
-            this.player.state,
-            this.combat.weaponState,
-            this.elapsedSeconds
-          );
-        }
 
         this.callbacks.onFrameHudSync?.(null);
         const cineWorkMs = performance.now() - frameStart;
@@ -866,7 +846,7 @@ export class GameLoop {
       !this.combat.getDevFlags().godMode
     );
 
-    // 7. Render real-time 3D WebGL scene + tactical spotlight shadows + dynamic lights + Boss Phase 3 Fury bias
+    // 7. Render real-time 3D WebGL scene + volumetric projectiles/particles + 3D weapon viewmodel
     this.renderer.render(
       this.world,
       this.player.state,
@@ -876,20 +856,11 @@ export class GameLoop {
       this.combat.getDynamicLights(),
       this.combat.bossHudInfo.ambientBias,
       this.combat.screenFx.flashlightPower,
-      this.combat.particles.getActiveCount() > 0
+      this.combat.particles.getActiveCount() > 0,
+      this.combat.getProjectiles(),
+      this.combat.weaponState,
+      dt
     );
-
-    // 8. Render crisp procedural first-person weapon viewmodel onto 2D overlay bridge
-    if (this.combat.weaponState.switchOffset < 0.99) {
-      this.weaponRenderer.render(
-        this.renderer.getContext(),
-        this.renderer.getWidth(),
-        this.renderer.getHeight(),
-        this.player.state,
-        this.combat.weaponState,
-        this.elapsedSeconds
-      );
-    }
 
     // 9. Render Automap (if open) & sync HUD prompts/bars/portrait
     this.automap.render(this.world, this.player.state);

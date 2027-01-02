@@ -1,6 +1,5 @@
 import { ProceduralSpriteBank } from './assets/sprites';
 import { createProceduralTextureBank } from './assets/textures';
-import { FirstPersonWeaponRenderer } from './assets/weaponSprites';
 import { ProceduralSoundEngine } from './audio/soundEngine';
 import { CombatManager } from './combat/combatManager';
 import { DevModeController } from './debug/devMode';
@@ -51,10 +50,9 @@ function bootstrapPhobosBreach(): void {
     { passive: false }
   );
 
-  // 1. Synthesize all 30 procedural 64x64 textures, Mars/Hell Skyboxes, 81 sprites & 6 weapons
+  // 1. Synthesize all procedural textures, Mars/Hell Skyboxes & world sprites
   const textureBank = createProceduralTextureBank();
   const spriteBank = new ProceduralSpriteBank(textureBank.isLittleEndian);
-  const weaponRenderer = new FirstPersonWeaponRenderer();
 
   // 2. Initialize Hybrid PC/Mobile Input, 100% Procedural Web Audio Engine & CRT Filter
   const inputManager = new InputManager(canvas, appContainer);
@@ -187,7 +185,6 @@ function bootstrapPhobosBreach(): void {
     enemies,
     combat,
     renderer,
-    weaponRenderer,
     automap,
     inputManager,
     soundEngine,

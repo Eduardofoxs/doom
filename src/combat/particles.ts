@@ -1,5 +1,5 @@
 import { World } from '../engine/world';
-import { Particle25D, ProjectileKind, TextureId } from '../types';
+import { Particle25D, ParticleVisualKind, ProjectileKind, TextureId } from '../types';
 
 const MAX_PARTICLES = 760;
 
@@ -9,95 +9,85 @@ export class ParticleSystem25D {
   private activeCount = 0;
   private readonly isLE: boolean;
 
-  // Pre-packed 32-bit colors to avoid repeated per-particle bit-packing during heavy combat
+  // Pre-packed 32-bit colors (DOOM 3 / Dead Space grounded dark horror & incandescent palette)
   private readonly colSparkHot: number;
   private readonly colSparkWarm: number;
-  private readonly colAcidBright: number;
-  private readonly colAcidGold: number;
-  private readonly colExpCore: number;
-  private readonly colExpOrange: number;
-  private readonly colExpCrimson: number;
-  private readonly colExpAcid: number;
+  private readonly colSparkEmber: number;
+  private readonly colBarrelLeak: number;
+  private readonly colExpCoreWhite: number;
+  private readonly colExpCoreAmber: number;
+  private readonly colExpFireOrange: number;
+  private readonly colExpEmberRed: number;
   private readonly colPlasma0: number;
   private readonly colPlasma1: number;
-  private readonly colPlasmaImp1: number;
-  private readonly colBfg0: number;
-  private readonly colBfg1: number;
-  private readonly colBfgNova0: number;
-  private readonly colBfgNova1: number;
-  private readonly colBloodRed0: number;
-  private readonly colBloodRed1: number;
-  private readonly colBloodRed2: number;
-  private readonly colBloodViolet0: number;
-  private readonly colBloodViolet1: number;
-  private readonly colBloodViolet2: number;
-  private readonly colBloodGreen0: number;
-  private readonly colBloodGreen1: number;
-  private readonly colBloodGreen2: number;
+  private readonly colPlasmaSpark: number;
+  private readonly colBfgCore: number;
+  private readonly colBfgEmerald: number;
+  private readonly colBfgSpark: number;
+
+  // Deep dark wet arterial/venous blood & gore tones (zero bright neon confetti)
+  private readonly colBloodArterial: number;
+  private readonly colBloodVenous: number;
+  private readonly colBloodCoagulated: number;
+  private readonly colBloodMist: number;
+  private readonly colBloodIchorViolet: number;
+  private readonly colBloodIchorBile: number;
+  private readonly colGibMeat0: number;
+  private readonly colGibMeat1: number;
   private readonly colGibBone: number;
-  private readonly colGibViolet0: number;
-  private readonly colGibViolet1: number;
-  private readonly colGibGreen0: number;
-  private readonly colGibGreen1: number;
-  private readonly colGibRed0: number;
-  private readonly colGibRed1: number;
+
+  // Hostile projectile embers & energy wisps
   private readonly colImp0: number;
   private readonly colImp1: number;
-  private readonly colImpImpact: number;
   private readonly colSpec0: number;
   private readonly colSpec1: number;
-  private readonly colSpecImpact: number;
   private readonly colHell0: number;
   private readonly colHell1: number;
-  private readonly colHellImpact: number;
 
   constructor(isLittleEndian: boolean) {
     this.isLE = isLittleEndian;
 
-    this.colSparkHot = this.pack(255, 235, 130);
-    this.colSparkWarm = this.pack(255, 140, 35);
-    this.colAcidBright = this.pack(105, 255, 65);
-    this.colAcidGold = this.pack(255, 210, 90);
-    this.colExpCore = this.pack(255, 250, 175);
-    this.colExpOrange = this.pack(255, 145, 30);
-    this.colExpCrimson = this.pack(235, 60, 22);
-    this.colExpAcid = this.pack(125, 255, 70);
-    this.colPlasma0 = this.pack(75, 225, 255);
-    this.colPlasma1 = this.pack(200, 250, 255);
-    this.colPlasmaImp1 = this.pack(45, 175, 255);
-    this.colBfg0 = this.pack(90, 255, 120);
-    this.colBfg1 = this.pack(220, 255, 225);
-    this.colBfgNova0 = this.pack(230, 255, 235);
-    this.colBfgNova1 = this.pack(65, 255, 105);
-    this.colBloodRed0 = this.pack(205, 16, 20);
-    this.colBloodRed1 = this.pack(132, 7, 11);
-    this.colBloodRed2 = this.pack(74, 3, 6);
-    this.colBloodViolet0 = this.pack(145, 70, 245);
-    this.colBloodViolet1 = this.pack(85, 24, 175);
-    this.colBloodViolet2 = this.pack(48, 10, 96);
-    this.colBloodGreen0 = this.pack(78, 235, 96);
-    this.colBloodGreen1 = this.pack(34, 148, 48);
-    this.colBloodGreen2 = this.pack(18, 82, 26);
-    this.colGibBone = this.pack(212, 192, 172);
-    this.colGibViolet0 = this.pack(112, 22, 155);
-    this.colGibViolet1 = this.pack(68, 10, 96);
-    this.colGibGreen0 = this.pack(44, 138, 42);
-    this.colGibGreen1 = this.pack(96, 26, 28);
-    this.colGibRed0 = this.pack(158, 14, 18);
-    this.colGibRed1 = this.pack(92, 6, 9);
-    this.colImp0 = this.pack(255, 145, 28);
-    this.colImp1 = this.pack(255, 230, 120);
-    this.colImpImpact = this.pack(255, 130, 25);
-    this.colSpec0 = this.pack(185, 65, 255);
-    this.colSpec1 = this.pack(95, 235, 255);
-    this.colSpecImpact = this.pack(175, 75, 255);
-    this.colHell0 = this.pack(55, 245, 95);
-    this.colHell1 = this.pack(200, 255, 195);
-    this.colHellImpact = this.pack(65, 255, 100);
+    this.colSparkHot = this.pack(255, 240, 170);
+    this.colSparkWarm = this.pack(255, 148, 42);
+    this.colSparkEmber = this.pack(235, 78, 18);
+    this.colBarrelLeak = this.pack(62, 118, 42);
+
+    this.colExpCoreWhite = this.pack(255, 236, 175);
+    this.colExpCoreAmber = this.pack(255, 152, 44);
+    this.colExpFireOrange = this.pack(232, 84, 20);
+    this.colExpEmberRed = this.pack(168, 32, 12);
+
+    this.colPlasma0 = this.pack(58, 208, 255);
+    this.colPlasma1 = this.pack(185, 246, 255);
+    this.colPlasmaSpark = this.pack(96, 224, 255);
+
+    this.colBfgCore = this.pack(205, 255, 220);
+    this.colBfgEmerald = this.pack(42, 225, 88);
+    this.colBfgSpark = this.pack(125, 255, 155);
+
+    // Visceral dark arterial blood palette
+    this.colBloodArterial = this.pack(104, 7, 10);
+    this.colBloodVenous = this.pack(64, 3, 5);
+    this.colBloodCoagulated = this.pack(36, 2, 3);
+    this.colBloodMist = this.pack(76, 5, 8);
+    this.colBloodIchorViolet = this.pack(54, 10, 38);
+    this.colBloodIchorBile = this.pack(48, 18, 12);
+
+    this.colGibMeat0 = this.pack(82, 7, 10);
+    this.colGibMeat1 = this.pack(46, 3, 5);
+    this.colGibBone = this.pack(148, 126, 112);
+
+    this.colImp0 = this.pack(255, 138, 28);
+    this.colImp1 = this.pack(255, 218, 120);
+    this.colSpec0 = this.pack(152, 58, 240);
+    this.colSpec1 = this.pack(88, 212, 248);
+    this.colHell0 = this.pack(48, 228, 86);
+    this.colHell1 = this.pack(182, 255, 185);
 
     for (let i = 0; i < MAX_PARTICLES; i++) {
       this.pool.push({
         active: false,
+        kind: 'spark',
         x: 0,
         y: 0,
         z: 0.5,
@@ -105,7 +95,8 @@ export class ParticleSystem25D {
         vy: 0,
         vz: 0,
         gravity: 0,
-        size: 0.05,
+        drag: 0,
+        size: 0.03,
         color: 0xffffffff,
         fullBright: true,
         life: 0,
@@ -148,12 +139,21 @@ export class ParticleSystem25D {
       const prevY = p.y;
       const prevZ = p.z;
 
+      if (p.drag && p.drag > 0) {
+        const damp = Math.max(0, 1 - p.drag * dt);
+        p.vx *= damp;
+        p.vy *= damp;
+        if (p.kind === 'blood_mist' || p.kind === 'fire_core' || p.kind === 'energy') {
+          p.vz *= damp;
+        }
+      }
+
       p.vz -= p.gravity * dt;
       p.x += p.vx * dt;
       p.y += p.vy * dt;
       p.z += p.vz * dt;
 
-      let floorLimit = 0.02;
+      let floorLimit = 0.015;
       let ceilLimit = 2.6;
       if (map && floorHGrid && ceilHGrid && ceilGrid && wallGrid) {
         let gx = p.x | 0;
@@ -182,8 +182,9 @@ export class ParticleSystem25D {
           const hitCeilLintel =
             ceilGrid[idx] !== TextureId.NONE && ceilHGrid[idx] < prevZ - 0.04;
           if (hitWall || hitStepRiser || hitCeilLintel) {
-            if (gx !== prevGx) p.vx = -p.vx * 0.42;
-            if (gy !== prevGy) p.vy = -p.vy * 0.42;
+            const bounce = p.kind === 'spark' ? 0.52 : 0.28;
+            if (gx !== prevGx) p.vx = -p.vx * bounce;
+            if (gy !== prevGy) p.vy = -p.vy * bounce;
             p.x = prevX;
             p.y = prevY;
             gx = prevGx;
@@ -193,7 +194,7 @@ export class ParticleSystem25D {
         }
 
         const fH = floorHGrid[idx];
-        floorLimit = fH + 0.02;
+        floorLimit = fH + 0.015;
         if (ceilGrid[idx] !== TextureId.NONE) {
           ceilLimit = ceilHGrid[idx] - 0.02;
         } else {
@@ -202,183 +203,292 @@ export class ParticleSystem25D {
         }
       }
 
-      // Multi-height floor & indoor ceiling bounce for blood droplets, gibs & sparks
+      // Multi-height floor & indoor ceiling bounce / settle
       if (p.z < floorLimit) {
         p.z = floorLimit;
-        p.vz = -p.vz * 0.42;
-        p.vx *= 0.7;
-        p.vy *= 0.7;
+        if (p.kind === 'blood_drop') {
+          // Wet droplets splatter low rather than bouncing like rubber balls
+          p.vz = -p.vz * 0.16;
+          p.vx *= 0.42;
+          p.vy *= 0.42;
+        } else if (p.kind === 'spark') {
+          p.vz = -p.vz * 0.48;
+          p.vx *= 0.76;
+          p.vy *= 0.76;
+        } else {
+          p.vz = -p.vz * 0.34;
+          p.vx *= 0.62;
+          p.vy *= 0.62;
+        }
       } else if (p.z > ceilLimit) {
         p.z = ceilLimit;
-        p.vz = -Math.abs(p.vz) * 0.3;
+        p.vz = -Math.abs(p.vz) * 0.25;
       }
     }
 
     this.activeCount = remainingActive;
   }
 
-  /** Metallic sparks + gunsmoke puff when hitscan impacts walls or blast doors */
+  /** Thin incandescent metallic sparks + small grey dust/gunsmoke puffs on wall/rock/door impacts */
   spawnWallImpact(x: number, y: number, z: number, normX: number, normY: number): void {
-    for (let i = 0; i < 7; i++) {
-      const spreadX = normX * (1.2 + Math.random() * 1.8) + (Math.random() - 0.5) * 2.4;
-      const spreadY = normY * (1.2 + Math.random() * 1.8) + (Math.random() - 0.5) * 2.4;
+    for (let i = 0; i < 8; i++) {
+      const spreadX = normX * (1.5 + Math.random() * 2.4) + (Math.random() - 0.5) * 2.8;
+      const spreadY = normY * (1.5 + Math.random() * 2.4) + (Math.random() - 0.5) * 2.8;
       this.emit(
-        x + normX * 0.04,
-        y + normY * 0.04,
+        'spark',
+        x + normX * 0.035,
+        y + normY * 0.035,
         z,
         spreadX,
         spreadY,
-        0.8 + Math.random() * 1.8,
-        5.5,
-        0.028 + Math.random() * 0.02,
+        0.7 + Math.random() * 2.1,
+        6.4,
+        1.2,
+        0.02 + Math.random() * 0.015,
         (i & 1) === 0 ? this.colSparkHot : this.colSparkWarm,
         true,
-        0.18 + Math.random() * 0.18
+        0.14 + Math.random() * 0.16
+      );
+    }
+
+    for (let i = 0; i < 4; i++) {
+      const shade = 74 + ((Math.random() * 36) | 0);
+      this.emit(
+        'smoke',
+        x + normX * 0.05 + (Math.random() - 0.5) * 0.04,
+        y + normY * 0.05 + (Math.random() - 0.5) * 0.04,
+        z + (Math.random() - 0.5) * 0.03,
+        normX * 0.45 + (Math.random() - 0.5) * 0.55,
+        normY * 0.45 + (Math.random() - 0.5) * 0.55,
+        0.22 + Math.random() * 0.38,
+        -0.38,
+        5.4,
+        0.048 + Math.random() * 0.032,
+        this.pack(shade + 4, shade + 2, shade),
+        false,
+        0.32 + Math.random() * 0.24
+      );
+    }
+  }
+
+  /** Metallic sparks + pressurized dark toxic leak mist when hitting an intact barrel */
+  spawnBarrelHit(x: number, y: number, z: number): void {
+    for (let i = 0; i < 7; i++) {
+      const ang = Math.random() * Math.PI * 2;
+      const spd = 1.6 + Math.random() * 2.8;
+      this.emit(
+        'spark',
+        x,
+        y,
+        z,
+        Math.cos(ang) * spd,
+        Math.sin(ang) * spd,
+        0.8 + Math.random() * 1.8,
+        6.2,
+        1.1,
+        0.022 + Math.random() * 0.012,
+        (i & 1) === 0 ? this.colSparkHot : this.colSparkWarm,
+        true,
+        0.16 + Math.random() * 0.15
       );
     }
 
     for (let i = 0; i < 3; i++) {
-      const shade = 115 + ((Math.random() * 45) | 0);
-      this.emit(
-        x + normX * 0.06,
-        y + normY * 0.06,
-        z,
-        normX * 0.35 + (Math.random() - 0.5) * 0.5,
-        normY * 0.35 + (Math.random() - 0.5) * 0.5,
-        0.35 + Math.random() * 0.45,
-        -0.3,
-        0.065 + Math.random() * 0.04,
-        this.pack(shade, shade, shade + 6),
-        false,
-        0.32 + Math.random() * 0.22
-      );
-    }
-  }
-
-  /** Toxic green splatter + metal sparks when hitting an explosive barrel */
-  spawnBarrelHit(x: number, y: number, z: number): void {
-    for (let i = 0; i < 9; i++) {
       const ang = Math.random() * Math.PI * 2;
-      const spd = 1.0 + Math.random() * 2.4;
-      const isAcid = i < 6;
+      const spd = 0.5 + Math.random() * 0.9;
       this.emit(
+        'smoke',
         x,
         y,
         z,
         Math.cos(ang) * spd,
         Math.sin(ang) * spd,
-        0.6 + Math.random() * 1.6,
-        4.8,
-        isAcid ? 0.045 : 0.03,
-        isAcid ? this.colAcidBright : this.colAcidGold,
-        true,
-        0.24 + Math.random() * 0.2
+        0.25 + Math.random() * 0.45,
+        -0.25,
+        5.2,
+        0.052 + Math.random() * 0.028,
+        this.colBarrelLeak,
+        false,
+        0.28 + Math.random() * 0.18
       );
     }
   }
 
-  /** Massive fireball + flying embers + toxic droplets + dark smoke on barrel detonation */
+  /**
+   * Layered 3D Industrial Explosion:
+   * 1) Brief incandescent thermal core, 2) Thick dark smoke/ash plume billowing upward, 3) Fast thin sparks.
+   */
   spawnBarrelExplosion(x: number, y: number, baseZ = 0): void {
-    for (let i = 0; i < 34; i++) {
+    // 1. Brief warm thermal flash core
+    for (let i = 0; i < 11; i++) {
       const ang = Math.random() * Math.PI * 2;
-      const spd = 1.5 + Math.random() * 5.2;
-      const roll = i & 3;
+      const spd = 0.6 + Math.random() * 2.4;
       const col =
-        roll === 0
-          ? this.colExpCore
-          : roll === 1
-            ? this.colExpOrange
-            : roll === 2
-              ? this.colExpCrimson
-              : this.colExpAcid;
+        i < 3
+          ? this.colExpCoreWhite
+          : i < 7
+            ? this.colExpCoreAmber
+            : i < 9
+              ? this.colExpFireOrange
+              : this.colExpEmberRed;
       this.emit(
-        x + (Math.random() - 0.5) * 0.25,
-        y + (Math.random() - 0.5) * 0.25,
-        baseZ + 0.25 + Math.random() * 0.35,
+        'fire_core',
+        x + (Math.random() - 0.5) * 0.22,
+        y + (Math.random() - 0.5) * 0.22,
+        baseZ + 0.24 + Math.random() * 0.34,
         Math.cos(ang) * spd,
         Math.sin(ang) * spd,
-        1.2 + Math.random() * 3.2,
-        5.2,
-        0.055 + Math.random() * 0.055,
+        0.5 + Math.random() * 1.6,
+        -0.4,
+        6.5,
+        0.13 + Math.random() * 0.11,
         col,
         true,
-        0.35 + Math.random() * 0.45
+        0.15 + Math.random() * 0.15
       );
     }
 
-    for (let i = 0; i < 14; i++) {
+    // 2. Layered dark smoke & soot/ash expanding upward
+    for (let i = 0; i < 22; i++) {
       const ang = Math.random() * Math.PI * 2;
-      const spd = 0.4 + Math.random() * 1.6;
-      const s = 44 + ((Math.random() * 36) | 0);
+      const spd = 0.45 + Math.random() * 2.1;
+      const s = 24 + ((Math.random() * 28) | 0);
       this.emit(
-        x + (Math.random() - 0.5) * 0.3,
-        y + (Math.random() - 0.5) * 0.3,
-        baseZ + 0.35 + Math.random() * 0.3,
+        'smoke',
+        x + (Math.random() - 0.5) * 0.32,
+        y + (Math.random() - 0.5) * 0.32,
+        baseZ + 0.22 + Math.random() * 0.42,
         Math.cos(ang) * spd,
         Math.sin(ang) * spd,
-        0.6 + Math.random() * 1.1,
-        -0.4,
-        0.11 + Math.random() * 0.07,
-        this.pack(s + 8, s, s),
+        0.65 + Math.random() * 1.55,
+        -0.78,
+        3.4,
+        0.12 + Math.random() * 0.11,
+        this.pack(s + 6, s + 2, s),
         false,
-        0.55 + Math.random() * 0.45
+        0.62 + Math.random() * 0.52
+      );
+    }
+
+    // 3. Fast razor-thin incandescent shrapnel sparks
+    for (let i = 0; i < 24; i++) {
+      const ang = Math.random() * Math.PI * 2;
+      const spd = 2.6 + Math.random() * 5.6;
+      this.emit(
+        'spark',
+        x + (Math.random() - 0.5) * 0.18,
+        y + (Math.random() - 0.5) * 0.18,
+        baseZ + 0.28 + Math.random() * 0.3,
+        Math.cos(ang) * spd,
+        Math.sin(ang) * spd,
+        1.4 + Math.random() * 3.6,
+        6.6,
+        1.1,
+        0.026 + Math.random() * 0.018,
+        i % 3 === 0 ? this.colSparkHot : i % 3 === 1 ? this.colSparkWarm : this.colSparkEmber,
+        true,
+        0.24 + Math.random() * 0.28
       );
     }
   }
 
-  /** Luminous cyan ion trail behind flying Plasma bolts */
+  /** Soft luminous cyan ion wake behind flying 3D Plasma bolts */
   spawnPlasmaTrail(x: number, y: number, z: number): void {
     this.emit(
-      x + (Math.random() - 0.5) * 0.06,
-      y + (Math.random() - 0.5) * 0.06,
-      z + (Math.random() - 0.5) * 0.05,
-      (Math.random() - 0.5) * 0.4,
-      (Math.random() - 0.5) * 0.4,
-      (Math.random() - 0.5) * 0.4,
+      'energy',
+      x + (Math.random() - 0.5) * 0.04,
+      y + (Math.random() - 0.5) * 0.04,
+      z + (Math.random() - 0.5) * 0.04,
+      (Math.random() - 0.5) * 0.32,
+      (Math.random() - 0.5) * 0.32,
+      (Math.random() - 0.5) * 0.32,
       0,
-      0.048,
-      Math.random() > 0.4 ? this.colPlasma0 : this.colPlasma1,
+      5.0,
+      0.036,
+      Math.random() > 0.35 ? this.colPlasma0 : this.colPlasma1,
       true,
-      0.16
+      0.13
     );
   }
 
   spawnPlasmaImpact(x: number, y: number, z: number): void {
-    for (let i = 0; i < 14; i++) {
-      const ang = Math.random() * Math.PI * 2;
-      const spd = 1.2 + Math.random() * 3.2;
+    // Brief ion flash core
+    for (let i = 0; i < 3; i++) {
       this.emit(
+        'fire_core',
+        x,
+        y,
+        z,
+        (Math.random() - 0.5) * 0.7,
+        (Math.random() - 0.5) * 0.7,
+        (Math.random() - 0.5) * 0.7,
+        0,
+        6.5,
+        0.075 + Math.random() * 0.04,
+        i === 0 ? this.colPlasma1 : this.colPlasma0,
+        true,
+        0.13 + Math.random() * 0.07
+      );
+    }
+
+    // Thin electric arc sparks
+    for (let i = 0; i < 12; i++) {
+      const ang = Math.random() * Math.PI * 2;
+      const spd = 1.6 + Math.random() * 3.6;
+      this.emit(
+        'spark',
         x,
         y,
         z,
         Math.cos(ang) * spd,
         Math.sin(ang) * spd,
-        (Math.random() - 0.35) * 2.4,
-        2.0,
-        0.048 + Math.random() * 0.03,
-        (i & 1) === 0 ? this.colPlasma1 : this.colPlasmaImp1,
+        (Math.random() - 0.32) * 2.8,
+        3.4,
+        1.8,
+        0.024 + Math.random() * 0.014,
+        (i & 1) === 0 ? this.colPlasma1 : this.colPlasmaSpark,
         true,
-        0.22 + Math.random() * 0.16
+        0.16 + Math.random() * 0.14
+      );
+    }
+
+    // Subtle scorched grey smoke wisp
+    for (let i = 0; i < 3; i++) {
+      const s = 46 + ((Math.random() * 24) | 0);
+      this.emit(
+        'smoke',
+        x,
+        y,
+        z,
+        (Math.random() - 0.5) * 0.65,
+        (Math.random() - 0.5) * 0.65,
+        0.25 + Math.random() * 0.45,
+        -0.45,
+        4.8,
+        0.055 + Math.random() * 0.03,
+        this.pack(s, s + 4, s + 8),
+        false,
+        0.3 + Math.random() * 0.2
       );
     }
   }
 
   spawnBfgTrail(x: number, y: number, z: number): void {
-    for (let i = 0; i < 2; i++) {
-      this.emit(
-        x + (Math.random() - 0.5) * 0.22,
-        y + (Math.random() - 0.5) * 0.22,
-        z + (Math.random() - 0.5) * 0.18,
-        (Math.random() - 0.5) * 0.9,
-        (Math.random() - 0.5) * 0.9,
-        (Math.random() - 0.5) * 0.8,
-        0,
-        0.075,
-        i === 0 ? this.colBfg0 : this.colBfg1,
-        true,
-        0.24
-      );
-    }
+    this.emit(
+      'energy',
+      x + (Math.random() - 0.5) * 0.14,
+      y + (Math.random() - 0.5) * 0.14,
+      z + (Math.random() - 0.5) * 0.12,
+      (Math.random() - 0.5) * 0.75,
+      (Math.random() - 0.5) * 0.75,
+      (Math.random() - 0.5) * 0.65,
+      0,
+      4.2,
+      0.062,
+      Math.random() > 0.35 ? this.colBfgEmerald : this.colBfgCore,
+      true,
+      0.2
+    );
   }
 
   /** Resets all active particles on instant mission retry */
@@ -390,7 +500,9 @@ export class ParticleSystem25D {
     this.activeCount = 0;
   }
 
-  /** Visceral multi-tone arterial & coagulated blood burst when weapons strike an enemy */
+  /**
+   * Dark wet arterial blood droplets + brief micro-aerosol crimson mist (credible scale, zero giant confetti).
+   */
   spawnBloodSplatter(
     x: number,
     y: number,
@@ -398,56 +510,67 @@ export class ParticleSystem25D {
     colorKind: 'red' | 'violet' | 'green',
     count = 14
   ): void {
-    const actualCount = Math.round(count * 1.45);
-    for (let i = 0; i < actualCount; i++) {
+    const dropCount = Math.min(36, Math.round(count * 1.15));
+    for (let i = 0; i < dropCount; i++) {
       const ang = Math.random() * Math.PI * 2;
-      const spd = 0.7 + Math.random() * 3.3;
+      const spd = 0.65 + Math.random() * 2.85;
       const tone = i % 3;
 
       let col: number;
-      let fullBright = false;
-      if (colorKind === 'red') {
+      if (tone === 0) {
+        col = this.colBloodArterial;
+      } else if (tone === 1) {
         col =
-          tone === 0
-            ? this.colBloodRed0
-            : tone === 1
-              ? this.colBloodRed1
-              : this.colBloodRed2;
-      } else if (colorKind === 'violet') {
-        col =
-          tone === 0
-            ? this.colBloodViolet0
-            : tone === 1
-              ? this.colBloodViolet1
-              : this.colBloodViolet2;
-        fullBright = tone === 0;
+          colorKind === 'violet'
+            ? this.colBloodIchorViolet
+            : colorKind === 'green'
+              ? this.colBloodIchorBile
+              : this.colBloodVenous;
       } else {
-        col =
-          tone === 0
-            ? this.colBloodGreen0
-            : tone === 1
-              ? this.colBloodGreen1
-              : this.colBloodGreen2;
-        fullBright = tone === 0;
+        col = this.colBloodCoagulated;
       }
 
       this.emit(
-        x + (Math.random() - 0.5) * 0.16,
-        y + (Math.random() - 0.5) * 0.16,
-        z + (Math.random() - 0.5) * 0.14,
+        'blood_drop',
+        x + (Math.random() - 0.5) * 0.12,
+        y + (Math.random() - 0.5) * 0.12,
+        z + (Math.random() - 0.5) * 0.11,
         Math.cos(ang) * spd,
         Math.sin(ang) * spd,
-        0.45 + Math.random() * 2.1,
-        5.8,
-        0.044 + Math.random() * 0.042,
+        0.35 + Math.random() * 1.75,
+        6.8,
+        0.8,
+        0.016 + Math.random() * 0.017,
         col,
-        fullBright,
-        0.3 + Math.random() * 0.36
+        false,
+        0.28 + Math.random() * 0.34
+      );
+    }
+
+    // Brief fine arterial blood micro-aerosol cloud
+    const mistCount = Math.max(2, Math.min(6, Math.round(count * 0.25)));
+    for (let m = 0; m < mistCount; m++) {
+      const ang = Math.random() * Math.PI * 2;
+      const spd = 0.35 + Math.random() * 1.1;
+      this.emit(
+        'blood_mist',
+        x + (Math.random() - 0.5) * 0.08,
+        y + (Math.random() - 0.5) * 0.08,
+        z + (Math.random() - 0.5) * 0.08,
+        Math.cos(ang) * spd,
+        Math.sin(ang) * spd,
+        0.15 + Math.random() * 0.55,
+        0.65,
+        8.2,
+        0.048 + Math.random() * 0.032,
+        m & 1 ? this.colBloodMist : this.colBloodVenous,
+        false,
+        0.16 + Math.random() * 0.12
       );
     }
   }
 
-  /** Heavy organic flesh chunks & bone shards when an enemy is gibbed by shotgun, chainsaw, barrel or BFG */
+  /** Heavy 3D tumbling dark flesh chunks & bone shards when an enemy is gibbed */
   spawnGoreGibs(
     x: number,
     y: number,
@@ -455,41 +578,37 @@ export class ParticleSystem25D {
     colorKind: 'red' | 'violet' | 'green',
     chunkCount = 18
   ): void {
-    this.spawnBloodSplatter(x, y, z, colorKind, 28);
+    this.spawnBloodSplatter(x, y, z, colorKind, 24);
 
     for (let i = 0; i < chunkCount; i++) {
       const ang = Math.random() * Math.PI * 2;
-      const spd = 1.4 + Math.random() * 4.4;
+      const spd = 1.3 + Math.random() * 3.8;
       const isBone = i % 5 === 0;
-
-      let col: number;
-      if (isBone) {
-        col = this.colGibBone;
-      } else if (colorKind === 'violet') {
-        col = i & 1 ? this.colGibViolet0 : this.colGibViolet1;
-      } else if (colorKind === 'green') {
-        col = i & 1 ? this.colGibGreen0 : this.colGibGreen1;
-      } else {
-        col = i & 1 ? this.colGibRed0 : this.colGibRed1;
-      }
+      const col = isBone
+        ? this.colGibBone
+        : i & 1
+          ? this.colGibMeat0
+          : this.colGibMeat1;
 
       this.emit(
-        x + (Math.random() - 0.5) * 0.22,
-        y + (Math.random() - 0.5) * 0.22,
-        z + (Math.random() - 0.5) * 0.18,
+        'gib_chunk',
+        x + (Math.random() - 0.5) * 0.18,
+        y + (Math.random() - 0.5) * 0.18,
+        z + (Math.random() - 0.5) * 0.15,
         Math.cos(ang) * spd,
         Math.sin(ang) * spd,
-        1.4 + Math.random() * 3.1,
-        6.4,
-        isBone ? 0.068 : 0.085 + Math.random() * 0.048,
+        1.35 + Math.random() * 2.8,
+        7.0,
+        0.4,
+        isBone ? 0.028 : 0.036 + Math.random() * 0.022,
         col,
         false,
-        0.75 + Math.random() * 0.55
+        0.72 + Math.random() * 0.52
       );
     }
   }
 
-  /** Trail & impact particles for Enemy 2.5D Projectiles (Imp Fireball, Spectre Orb, Hell Bolt) */
+  /** Soft ember/energy trail behind flying 3D hostile projectiles */
   spawnEnemyProjTrail(x: number, y: number, z: number, kind: ProjectileKind): void {
     let col: number;
     if (kind === 'imp_fireball') {
@@ -501,68 +620,184 @@ export class ParticleSystem25D {
     }
 
     this.emit(
-      x + (Math.random() - 0.5) * 0.08,
-      y + (Math.random() - 0.5) * 0.08,
-      z + (Math.random() - 0.5) * 0.06,
-      (Math.random() - 0.5) * 0.5,
-      (Math.random() - 0.5) * 0.5,
-      0.15 + Math.random() * 0.35,
+      'energy',
+      x + (Math.random() - 0.5) * 0.05,
+      y + (Math.random() - 0.5) * 0.05,
+      z + (Math.random() - 0.5) * 0.05,
+      (Math.random() - 0.5) * 0.42,
+      (Math.random() - 0.5) * 0.42,
+      0.12 + Math.random() * 0.3,
       0,
-      0.048,
+      4.5,
+      0.038,
       col,
       true,
-      0.17
+      0.15
     );
-  }
 
-  spawnEnemyProjImpact(x: number, y: number, z: number, kind: ProjectileKind): void {
-    const col =
-      kind === 'imp_fireball'
-        ? this.colImpImpact
-        : kind === 'spectre_orb'
-          ? this.colSpecImpact
-          : this.colHellImpact;
-    for (let i = 0; i < 12; i++) {
-      const ang = Math.random() * Math.PI * 2;
-      const spd = 1.0 + Math.random() * 2.8;
+    if (kind === 'imp_fireball' && Math.random() < 0.45) {
+      const s = 34 + ((Math.random() * 20) | 0);
       this.emit(
+        'smoke',
         x,
         y,
         z,
-        Math.cos(ang) * spd,
-        Math.sin(ang) * spd,
-        (Math.random() - 0.3) * 2.2,
-        2.6,
-        0.052,
-        col,
-        true,
-        0.24 + Math.random() * 0.16
+        (Math.random() - 0.5) * 0.3,
+        (Math.random() - 0.5) * 0.3,
+        0.22 + Math.random() * 0.3,
+        -0.4,
+        4.2,
+        0.046,
+        this.pack(s + 8, s + 2, s),
+        false,
+        0.28
       );
     }
   }
 
-  /** Devastating emerald plasma shockwave ring on BFG-X detonation */
-  spawnBfgNova(x: number, y: number, z: number): void {
-    for (let i = 0; i < 56; i++) {
-      const ang = (i / 56) * Math.PI * 2 + (Math.random() - 0.5) * 0.1;
-      const spd = 2.5 + Math.random() * 6.5;
+  spawnEnemyProjImpact(x: number, y: number, z: number, kind: ProjectileKind): void {
+    const coreCol =
+      kind === 'imp_fireball'
+        ? this.colImp1
+        : kind === 'spectre_orb'
+          ? this.colSpec1
+          : this.colHell1;
+    const sparkCol =
+      kind === 'imp_fireball'
+        ? this.colImp0
+        : kind === 'spectre_orb'
+          ? this.colSpec0
+          : this.colHell0;
+
+    for (let i = 0; i < 4; i++) {
       this.emit(
+        'fire_core',
+        x,
+        y,
+        z,
+        (Math.random() - 0.5) * 0.9,
+        (Math.random() - 0.5) * 0.9,
+        (Math.random() - 0.5) * 0.8,
+        0,
+        6.0,
+        0.08 + Math.random() * 0.045,
+        i === 0 ? coreCol : sparkCol,
+        true,
+        0.14 + Math.random() * 0.09
+      );
+    }
+
+    for (let i = 0; i < 12; i++) {
+      const ang = Math.random() * Math.PI * 2;
+      const spd = 1.4 + Math.random() * 3.4;
+      this.emit(
+        'spark',
         x,
         y,
         z,
         Math.cos(ang) * spd,
         Math.sin(ang) * spd,
-        (Math.random() - 0.45) * 3.4,
-        1.2,
-        0.08 + Math.random() * 0.06,
-        i % 3 === 0 ? this.colBfgNova0 : this.colBfgNova1,
+        (Math.random() - 0.25) * 2.5,
+        4.2,
+        1.5,
+        0.024 + Math.random() * 0.014,
+        i & 1 ? coreCol : sparkCol,
         true,
-        0.42 + Math.random() * 0.35
+        0.18 + Math.random() * 0.16
+      );
+    }
+
+    for (let i = 0; i < 5; i++) {
+      const ang = Math.random() * Math.PI * 2;
+      const spd = 0.35 + Math.random() * 0.95;
+      const s = 32 + ((Math.random() * 24) | 0);
+      this.emit(
+        'smoke',
+        x,
+        y,
+        z,
+        Math.cos(ang) * spd,
+        Math.sin(ang) * spd,
+        0.3 + Math.random() * 0.65,
+        -0.55,
+        4.0,
+        0.068 + Math.random() * 0.04,
+        this.pack(s + 6, s + 2, s + 2),
+        false,
+        0.38 + Math.random() * 0.25
+      );
+    }
+  }
+
+  /** Concentrated BFG-X detonation: brief emerald-white core, rising dark ash smoke, fast thin plasma sparks */
+  spawnBfgNova(x: number, y: number, z: number): void {
+    // 1. Brief singularity core burst (soft radial glow, zero giant blocks)
+    for (let i = 0; i < 10; i++) {
+      const ang = Math.random() * Math.PI * 2;
+      const spd = 0.8 + Math.random() * 2.6;
+      this.emit(
+        'fire_core',
+        x + (Math.random() - 0.5) * 0.2,
+        y + (Math.random() - 0.5) * 0.2,
+        z + (Math.random() - 0.5) * 0.16,
+        Math.cos(ang) * spd,
+        Math.sin(ang) * spd,
+        (Math.random() - 0.35) * 1.8,
+        0,
+        5.8,
+        0.14 + Math.random() * 0.1,
+        i < 4 ? this.colBfgCore : this.colBfgEmerald,
+        true,
+        0.16 + Math.random() * 0.15
+      );
+    }
+
+    // 2. Scorched dark ionized ash & smoke expanding upward
+    for (let i = 0; i < 18; i++) {
+      const ang = Math.random() * Math.PI * 2;
+      const spd = 0.7 + Math.random() * 2.4;
+      const s = 26 + ((Math.random() * 24) | 0);
+      this.emit(
+        'smoke',
+        x + (Math.random() - 0.5) * 0.28,
+        y + (Math.random() - 0.5) * 0.28,
+        z + (Math.random() - 0.5) * 0.2,
+        Math.cos(ang) * spd,
+        Math.sin(ang) * spd,
+        0.6 + Math.random() * 1.5,
+        -0.75,
+        3.2,
+        0.13 + Math.random() * 0.1,
+        this.pack(s, s + 8, s + 3),
+        false,
+        0.58 + Math.random() * 0.45
+      );
+    }
+
+    // 3. Fast thin shockwave needle sparks
+    for (let i = 0; i < 36; i++) {
+      const ang = (i / 36) * Math.PI * 2 + (Math.random() - 0.5) * 0.14;
+      const spd = 3.2 + Math.random() * 6.8;
+      this.emit(
+        'spark',
+        x,
+        y,
+        z,
+        Math.cos(ang) * spd,
+        Math.sin(ang) * spd,
+        (Math.random() - 0.42) * 3.6,
+        2.2,
+        1.4,
+        0.028 + Math.random() * 0.018,
+        i % 3 === 0 ? this.colBfgCore : this.colBfgSpark,
+        true,
+        0.25 + Math.random() * 0.26
       );
     }
   }
 
   private emit(
+    kind: ParticleVisualKind,
     x: number,
     y: number,
     z: number,
@@ -570,6 +805,7 @@ export class ParticleSystem25D {
     vy: number,
     vz: number,
     gravity: number,
+    drag: number,
     size: number,
     color: number,
     fullBright: boolean,
@@ -582,6 +818,7 @@ export class ParticleSystem25D {
       this.activeCount++;
     }
     p.active = true;
+    p.kind = kind;
     p.x = x;
     p.y = y;
     p.z = z;
@@ -589,6 +826,7 @@ export class ParticleSystem25D {
     p.vy = vy;
     p.vz = vz;
     p.gravity = gravity;
+    p.drag = drag;
     p.size = size;
     p.color = color;
     p.fullBright = fullBright;

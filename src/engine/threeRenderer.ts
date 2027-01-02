@@ -16,6 +16,8 @@ import {
   ParticleDensityMode,
   PixelRatioScaleMode,
   PlayerState,
+  ProjectileEntity,
+  ProjectileKind,
   SkyTheme,
   SPRITE_SIZE,
   SpriteId,
@@ -24,12 +26,16 @@ import {
   TextureBank,
   TextureFrame,
   TextureId,
-  TOTAL_SPRITE_COUNT
+  TOTAL_SPRITE_COUNT,
+  WeaponRuntimeState
 } from '../types';
+import { Viewmodel3DRenderer, ViewmodelLightEnv } from './viewmodel3d';
 import { World } from './world';
 
 const MAX_BILLBOARD_POOL = 288;
+const MAX_PROJECTILE_3D_POOL = 64;
 const MAX_PARTICLE_INSTANCES = 760;
+const MAX_GIB_INSTANCES = 160;
 const MAX_POINT_LIGHT_POOL = 8;
 const FULL_LIGHT_BUDGET_PC = 8;
 const FULL_LIGHT_BUDGET_MOBILE = 6;
@@ -40,8 +46,27 @@ const BASIC_LIGHT_BUDGET_MOBILE = 2;
 const MAX_LIGHT_CANDIDATES = 160;
 const MAX_BEACON_DOME_INSTANCES = 192;
 const MAX_LIGHT_TUBE_INSTANCES = 384;
-const WEAPON_OVERLAY_SHORT_AXIS = 420;
-const WEAPON_OVERLAY_MAX_AXIS = 1120;
+
+interface ProjectileMaterialTheme {
+  coreMat: THREE.MeshBasicMaterial;
+  mantleMat: THREE.MeshBasicMaterial;
+  ringMat: THREE.MeshBasicMaterial;
+  wakeMat: THREE.MeshBasicMaterial;
+  haloMat: THREE.MeshBasicMaterial;
+  hasRing: boolean;
+  elongate: number;
+  baseScale: number;
+}
+
+interface PooledProjectile3DSlot {
+  group: THREE.Group;
+  coreMesh: THREE.Mesh;
+  mantleMesh: THREE.Mesh;
+  ringMesh: THREE.Mesh;
+  wakeMesh: THREE.Mesh;
+  haloMesh: THREE.Mesh;
+  lastKind: ProjectileKind | null;
+}
 
 interface FrameTextureMaps {
   map: THREE.DataTexture;
@@ -925,14 +950,13 @@ function getMaterialProfile(id: TextureId): MaterialPbrProfile {
 }
 
 /**
- * Hardware-accelerated WebGL 3D Renderer powered by Three.js (Phase 3D-1).
- * Drop-in replacement for the software `Raycaster` honoring `ENGINE_INTERFACES.md`.
+ * Hardware-accelerated WebGL 3D Renderer powered by Three.js (Phase 3D-1 & 3D-2).
+ * Renders world PBR geometry, 3D luminaires, volumetric 3D projectiles, soft radial/velocity
+ * instanced particles, and a depth-isolated 3D first-person weapon & tactical hands viewmodel.
  */
 export class ThreeRenderer {
   private readonly glCanvas: HTMLCanvasElement;
   private readonly prevCanvasImageRendering: string;
-  private readonly overlayCanvas: HTMLCanvasElement;
-  private readonly overlayCtx: CanvasRenderingContext2D;
 
   private readonly textures: TextureBank;
   private readonly sprites: ProceduralSpriteBank;
@@ -944,6 +968,8 @@ export class ThreeRenderer {
   private readonly camera: THREE.PerspectiveCamera;
   private readonly fog: THREE.FogExp2;
   private readonly baseFogColor: THREE.Color;
+  private readonly viewmodel: Viewmodel3DRenderer;
+  private readonly vmLightEnv: ViewmodelLightEnv;
 
   // Lighting rig (DOOM 3 Horror Style)
   private readonly hemiLight: THREE.HemisphereLight;
@@ -992,18 +1018,49 @@ export class ThreeRenderer {
   private readonly lightTubeColors: Float32Array;
   private activeLightTubeCount = 0;
 
-  // Reusable 3D Billboard & Particle pools (zero per-frame heap allocations)
+  // Reusable 3D Billboard Pool (Enemies, Pickups, Intact Barrels, Horror Props)
   private readonly billboardGroup: THREE.Group;
   private readonly billboardPool: PooledBillboardSlot[] = [];
   private activeBillboardCount = 0;
 
-  private readonly particleGeo: THREE.PlaneGeometry;
-  private readonly litParticleMat: THREE.MeshLambertMaterial;
-  private readonly glowParticleMat: THREE.MeshBasicMaterial;
-  private readonly litParticleMesh: THREE.InstancedMesh;
-  private readonly glowParticleMesh: THREE.InstancedMesh;
-  private readonly litParticleColors: Float32Array;
-  private readonly glowParticleColors: Float32Array;
+  // Reusable 3D Volumetric Projectile Pool (Zero per-frame allocations)
+  private readonly projectileGroup: THREE.Group;
+  private readonly projectilePool: PooledProjectile3DSlot[] = [];
+  private activeProjectileCount = 0;
+  private projCoreGeo!: THREE.BufferGeometry;
+  private projMantleGeo!: THREE.BufferGeometry;
+  private projRingGeo!: THREE.BufferGeometry;
+  private projWakeGeo!: THREE.BufferGeometry;
+  private projHaloGeo!: THREE.BufferGeometry;
+  private projThemes!: Record<ProjectileKind, ProjectileMaterialTheme>;
+
+  // Realistic 3D Procedural Particle System (Wet Blood, 3D Gibs, Soft Smoke/Mist, Velocity Sparks, Thermal Cores)
+  private readonly fxTextures: THREE.DataTexture[] = [];
+  private particleQuadGeo!: THREE.PlaneGeometry;
+  private smokeQuadGeo!: THREE.PlaneGeometry;
+  private gibChunkGeo!: THREE.BufferGeometry;
+
+  private bloodDropPbrMat!: THREE.MeshStandardMaterial;
+  private bloodDropBasicMat!: THREE.MeshLambertMaterial;
+  private gibChunkPbrMat!: THREE.MeshStandardMaterial;
+  private gibChunkBasicMat!: THREE.MeshLambertMaterial;
+  private smokeMistMat!: THREE.MeshBasicMaterial;
+  private sparkStreakMat!: THREE.MeshBasicMaterial;
+  private fireGlowMat!: THREE.MeshBasicMaterial;
+
+  private bloodDropMesh!: THREE.InstancedMesh;
+  private gibChunkMesh!: THREE.InstancedMesh;
+  private smokeMistMesh!: THREE.InstancedMesh;
+  private sparkStreakMesh!: THREE.InstancedMesh;
+  private fireGlowMesh!: THREE.InstancedMesh;
+
+  private bloodDropColors!: Float32Array;
+  private gibChunkColors!: Float32Array;
+  private smokeMistColors!: Float32Array;
+  private smokeMistOpacities!: Float32Array;
+  private smokeOpacityAttr!: THREE.InstancedBufferAttribute;
+  private sparkStreakColors!: Float32Array;
+  private fireGlowColors!: Float32Array;
 
   // Live graphics settings state
   private graphicsPreset: GraphicsPreset = 'auto';
@@ -1020,12 +1077,12 @@ export class ThreeRenderer {
   private cssHeight = 270;
   private renderWidth = 480;
   private renderHeight = 270;
-  private overlayWidth = 480;
-  private overlayHeight = 270;
 
   // Scratch preallocated math objects & LUTs (zero GC per frame)
   private readonly lookTarget = new THREE.Vector3();
   private readonly tempColor = new THREE.Color();
+  private readonly tempVecA = new THREE.Vector3();
+  private readonly unitZVec = new THREE.Vector3(0, 0, 1);
   private readonly instMatrix = new THREE.Matrix4();
   private readonly instPos = new THREE.Vector3();
   private readonly instQuat = new THREE.Quaternion();
@@ -1055,23 +1112,7 @@ export class ThreeRenderer {
     this.isLittleEndian = textures.isLittleEndian;
     this.isMobile = detectMobileHardware();
 
-    // 1. Transparent 2D Overlay Canvas Bridge for crisp pixel-art first-person weapons
-    this.overlayCanvas = document.createElement('canvas');
-    this.overlayCanvas.id = 'pb-weapon-overlay-canvas';
-    this.overlayCanvas.style.cssText =
-      'position:absolute;inset:0;width:100%;height:100%;z-index:1;display:block;' +
-      'pointer-events:none;touch-action:none;image-rendering:pixelated;image-rendering:crisp-edges;';
-    if (canvas.parentElement) {
-      canvas.insertAdjacentElement('afterend', this.overlayCanvas);
-    }
-    const oCtx = this.overlayCanvas.getContext('2d', { alpha: true });
-    if (!oCtx) {
-      throw new Error('PHOBOS BREACH: Failed to initialize 2D weapon overlay canvas context.');
-    }
-    this.overlayCtx = oCtx;
-    this.overlayCtx.imageSmoothingEnabled = false;
-
-    // 2. Hardware WebGLRenderer
+    // 1. Hardware WebGLRenderer
     this.webgl = new THREE.WebGLRenderer({
       canvas,
       antialias: !this.isMobile,
@@ -1086,7 +1127,7 @@ export class ThreeRenderer {
 
     this.maxAnisotropy = Math.min(8, Math.max(1, this.webgl.capabilities.getMaxAnisotropy()));
 
-    // 3. Scene, Exponential Horror Fog & Perspective Camera
+    // 2. Scene, Exponential Horror Fog & Perspective Camera
     this.scene = new THREE.Scene();
     this.baseFogColor = new THREE.Color().setRGB(
       textures.fogColor.r / 255,
@@ -1103,7 +1144,7 @@ export class ThreeRenderer {
     this.camera.up.set(0, 1, 0);
     this.scene.add(this.camera);
 
-    // 4. Horror Ambient + Tactical 3D SpotLight Flashlight attached to Camera
+    // 3. Horror Ambient + Tactical 3D SpotLight Flashlight attached to Camera
     this.hemiLight = new THREE.HemisphereLight(0x90a2be, 0x3b2622, 1.32);
     this.hemiLight.position.set(0, 10, 0);
     this.scene.add(this.hemiLight);
@@ -1126,7 +1167,7 @@ export class ThreeRenderer {
     this.camera.add(this.flashlightTarget);
     this.flashlight.target = this.flashlightTarget;
 
-    // 5. Fixed Pool of Dynamic PointLights (kept at constant visible count per quality tier to prevent shader recompiles)
+    // 4. Fixed Pool of Dynamic PointLights (kept at constant visible count per quality tier to prevent shader recompiles)
     for (let i = 0; i < MAX_POINT_LIGHT_POOL; i++) {
       const pl = new THREE.PointLight(0xffaa55, 0, 5.0, 1.6);
       pl.castShadow = false;
@@ -1149,11 +1190,11 @@ export class ThreeRenderer {
       });
     }
 
-    // 6. Synthesize PBR Wall Textures (map + bumpMap + roughnessMap + emissiveMap) & Sprite Bank
+    // 5. Synthesize PBR Wall Textures (map + bumpMap + roughnessMap + emissiveMap) & Sprite Bank
     this.buildWallTextureBank();
     this.buildSpriteTextureBank();
 
-    // 7. 3D Skybox Dome (Mars & Hell)
+    // 6. 3D Skybox Dome (Mars & Hell)
     this.skyTextures = {
       mars: this.createSkyboxDataTexture(textures.skyboxes.mars ?? textures.skybox),
       hell: this.createSkyboxDataTexture(textures.skyboxes.hell ?? textures.skybox)
@@ -1193,60 +1234,21 @@ export class ThreeRenderer {
     this.skyGroup.add(skyCylMesh, skyCapMesh);
     this.scene.add(this.skyGroup);
 
-    // 8. World Container Group
+    // 7. World Container Group
     this.worldGroup = new THREE.Group();
     this.scene.add(this.worldGroup);
 
-    // 9. Reusable 3D Billboard Entity Pool
+    // 8. Reusable 3D Billboard Entity Pool
     this.billboardGroup = new THREE.Group();
     this.scene.add(this.billboardGroup);
     this.initBillboardPool();
 
-    // 10. Zero-Allocation Instanced 3D Particles (Lit Blood/Gibs + Unlit Sparks/Plasma/Fire)
-    this.particleGeo = new THREE.PlaneGeometry(1, 1);
-    this.litParticleMat = new THREE.MeshLambertMaterial({
-      color: 0xffffff,
-      side: THREE.DoubleSide
-    });
-    this.glowParticleMat = new THREE.MeshBasicMaterial({
-      color: 0xffffff,
-      side: THREE.DoubleSide,
-      fog: true
-    });
+    // 9. Reusable 3D Volumetric Projectile Pool & Multi-Layer Soft Procedural Particle System
+    this.projectileGroup = new THREE.Group();
+    this.scene.add(this.projectileGroup);
+    this.initParticlesAndProjectiles3D();
 
-    this.litParticleMesh = new THREE.InstancedMesh(
-      this.particleGeo,
-      this.litParticleMat,
-      MAX_PARTICLE_INSTANCES
-    );
-    this.litParticleMesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
-    this.litParticleColors = new Float32Array(MAX_PARTICLE_INSTANCES * 3);
-    this.litParticleMesh.instanceColor = new THREE.InstancedBufferAttribute(
-      this.litParticleColors,
-      3
-    );
-    this.litParticleMesh.instanceColor.setUsage(THREE.DynamicDrawUsage);
-    this.litParticleMesh.count = 0;
-    this.litParticleMesh.frustumCulled = false;
-    this.scene.add(this.litParticleMesh);
-
-    this.glowParticleMesh = new THREE.InstancedMesh(
-      this.particleGeo,
-      this.glowParticleMat,
-      MAX_PARTICLE_INSTANCES
-    );
-    this.glowParticleMesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
-    this.glowParticleColors = new Float32Array(MAX_PARTICLE_INSTANCES * 3);
-    this.glowParticleMesh.instanceColor = new THREE.InstancedBufferAttribute(
-      this.glowParticleColors,
-      3
-    );
-    this.glowParticleMesh.instanceColor.setUsage(THREE.DynamicDrawUsage);
-    this.glowParticleMesh.count = 0;
-    this.glowParticleMesh.frustumCulled = false;
-    this.scene.add(this.glowParticleMesh);
-
-    // 11. Instanced 3D Emissive Luminaire Domes (Emergency Red Klaxons & Crypt Lanterns)
+    // 10. Instanced 3D Emissive Luminaire Domes (Emergency Red Klaxons & Crypt Lanterns)
     const domeGeo = new THREE.CylinderGeometry(0.048, 0.068, 0.086, 8, 1, false);
     domeGeo.translate(0, 0.043, 0); // Base anchored at local y=0, lens tip at y=+0.086
     this.beaconDomeGeo = domeGeo;
@@ -1270,7 +1272,7 @@ export class ThreeRenderer {
     this.beaconDomeMesh.frustumCulled = false;
     this.scene.add(this.beaconDomeMesh);
 
-    // 12. Instanced 3D Emissive Fluorescent & Recessed Industrial Tubes
+    // 11. Instanced 3D Emissive Fluorescent & Recessed Industrial Tubes
     const tubeGeo = new THREE.CylinderGeometry(0.5, 0.5, 1.0, 6, 1, false);
     tubeGeo.rotateZ(Math.PI * 0.5); // Unit length along local X [-0.5..+0.5], unit diameter in YZ
     this.lightTubeGeo = tubeGeo;
@@ -1294,6 +1296,26 @@ export class ThreeRenderer {
     this.lightTubeMesh.frustumCulled = false;
     this.scene.add(this.lightTubeMesh);
 
+    // 12. Depth-Isolated 3D First-Person Weapon & Tactical Hands Viewmodel
+    this.viewmodel = new Viewmodel3DRenderer(this.maxAnisotropy, initialSettings);
+    this.vmLightEnv = {
+      sectorLum: 0.5,
+      tintR: 1,
+      tintG: 1,
+      tintB: 1,
+      hemiSkyColor: new THREE.Color(0x90a2be),
+      hemiGroundColor: new THREE.Color(0x3b2622),
+      flashlightPower: 1,
+      nearLight1Active: false,
+      nearLight1PosCam: new THREE.Vector3(),
+      nearLight1Color: new THREE.Color(),
+      nearLight1Intensity: 0,
+      nearLight2Active: false,
+      nearLight2PosCam: new THREE.Vector3(),
+      nearLight2Color: new THREE.Color(),
+      nearLight2Intensity: 0
+    };
+
     if (initialSettings) {
       this.applyGraphicsSettings(initialSettings);
     } else {
@@ -1315,6 +1337,8 @@ export class ThreeRenderer {
     this.flashlightShadows = settings.flashlightShadows;
     this.materialQuality = settings.materialQuality;
     this.particleDensity = settings.particleDensity;
+
+    this.viewmodel.applyGraphicsSettings(settings);
 
     if (
       prevMatQuality !== this.materialQuality ||
@@ -1356,42 +1380,15 @@ export class ThreeRenderer {
     this.cssHeight = cssH;
 
     this.applyWebglViewportSize();
-
-    // Size the crisp 2D weapon overlay canvas preserving exact viewport aspect ratio
-    const aspect = cssW / cssH;
-    let ow: number;
-    let oh: number;
-    if (aspect >= 1) {
-      oh = WEAPON_OVERLAY_SHORT_AXIS;
-      ow = WEAPON_OVERLAY_SHORT_AXIS * aspect;
-    } else {
-      ow = WEAPON_OVERLAY_SHORT_AXIS;
-      oh = WEAPON_OVERLAY_SHORT_AXIS / aspect;
-    }
-    const longest = Math.max(ow, oh);
-    if (longest > WEAPON_OVERLAY_MAX_AXIS) {
-      const s = WEAPON_OVERLAY_MAX_AXIS / longest;
-      ow *= s;
-      oh *= s;
-    }
-    const finalOw = Math.max(120, Math.round(ow) & ~1);
-    const finalOh = Math.max(120, Math.round(oh) & ~1);
-
-    if (finalOw !== this.overlayWidth || finalOh !== this.overlayHeight) {
-      this.overlayWidth = finalOw;
-      this.overlayHeight = finalOh;
-      this.overlayCanvas.width = finalOw;
-      this.overlayCanvas.height = finalOh;
-      this.overlayCtx.imageSmoothingEnabled = false;
-    }
+    this.viewmodel.resize(cssW, cssH);
   }
 
   getWidth(): number {
-    return this.overlayWidth;
+    return this.renderWidth;
   }
 
   getHeight(): number {
-    return this.overlayHeight;
+    return this.renderHeight;
   }
 
   /** Returns actual WebGL 3D framebuffer width in physical pixels for HUD telemetry */
@@ -1404,10 +1401,6 @@ export class ThreeRenderer {
     return this.renderHeight;
   }
 
-  getContext(): CanvasRenderingContext2D {
-    return this.overlayCtx;
-  }
-
   render(
     world: World,
     player: PlayerState,
@@ -1417,11 +1410,11 @@ export class ThreeRenderer {
     dynamicLights: readonly DynamicLight[] = [],
     ambientLightBias = 0,
     flashlightPower = 1.0,
-    hasActiveParticles = true
+    hasActiveParticles = true,
+    projectiles: readonly ProjectileEntity[] = [],
+    weaponState?: WeaponRuntimeState,
+    dt = 0.016
   ): void {
-    // 0. Clear transparent 2D weapon overlay canvas every frame before GameLoop draws weapon/cinematics
-    this.overlayCtx.clearRect(0, 0, this.overlayWidth, this.overlayHeight);
-
     const map = world.map;
     const doors = world.getAllDoors();
     const firstDoor = doors.length > 0 ? doors[0] : null;
@@ -1457,7 +1450,9 @@ export class ThreeRenderer {
     // 5. Sync exact 3D Camera Pose, Pitch, Death Roll & Hitscan-aligned FOV
     const mapMaskX = map.width - 1;
     const mapMaskY = map.height - 1;
-    const startCellIdx = (((player.y | 0) & mapMaskY) << map.widthShift) + ((player.x | 0) & mapMaskX);
+    const startCellX = (player.x | 0) & mapMaskX;
+    const startCellY = (player.y | 0) & mapMaskY;
+    const startCellIdx = (startCellY << map.widthShift) + startCellX;
     const camTerrainBump = Math.max(0, this.sampleVisualFloorOffset(map, player.x, player.y));
     const camMinY = map.floorHeightGrid[startCellIdx] + camTerrainBump + 0.085;
     const ceilHasSky = map.ceilGrid[startCellIdx] === TextureId.NONE;
@@ -1503,34 +1498,103 @@ export class ThreeRenderer {
       eyeY,
       elapsedSeconds,
       billboards,
+      projectiles,
       dynamicLights,
       ambientLightBias,
       flashlightPower
     );
 
-    // 7. Update 3D Billboards (Enemies, Pickups, Barrels, Corpses, Projectiles)
+    // 7. Update 3D Billboards (Enemies, Pickups, Intact Barrels, Horror Corpses)
     this.updateBillboards(map, player, viewAngle, billboards, ambientLightBias);
 
-    // 8. Update Zero-Allocation Instanced 3D Particles
-    this.updateParticles(particles, hasActiveParticles);
+    // 8. Update Volumetric 3D Projectiles (Fireballs, Plasma, Spectre/Hell/Boss Orbs, BFG-X)
+    this.updateProjectiles3D(elapsedSeconds, player, projectiles);
 
-    // 9. Execute GPU WebGL 3D Render Pass
+    // 9. Update Realistic Multi-Layer Instanced 3D Particles (Wet Blood, 3D Gibs, Smoke/Ash, Sparks)
+    this.updateParticles(map, particles, hasActiveParticles, elapsedSeconds, ambientLightBias);
+
+    // 10. Execute Main World GPU WebGL 3D Render Pass
+    this.webgl.autoClear = true;
     this.webgl.render(this.scene, this.camera);
+
+    // 11. Execute Depth-Cleared 3D First-Person Weapon & Tactical Hands Viewmodel Pass
+    if (weaponState) {
+      this.populateViewmodelLightEnv(
+        map,
+        startCellX,
+        startCellY,
+        startCellIdx,
+        player,
+        eyeY,
+        ambientLightBias,
+        flashlightPower
+      );
+      this.webgl.autoClear = false;
+      this.webgl.clearDepth();
+      this.viewmodel.render(
+        this.webgl,
+        dt,
+        elapsedSeconds,
+        player,
+        weaponState,
+        this.vmLightEnv
+      );
+      this.webgl.autoClear = true;
+    }
   }
 
   dispose(): void {
     this.disposeCurrentLevelGeometries();
+    this.viewmodel.dispose();
 
     for (let i = 0; i < this.billboardPool.length; i++) {
       this.billboardPool[i].mesh.geometry.dispose();
     }
     this.billboardPool.length = 0;
 
-    this.particleGeo.dispose();
-    this.litParticleMat.dispose();
-    this.glowParticleMat.dispose();
-    this.litParticleMesh.dispose();
-    this.glowParticleMesh.dispose();
+    this.projCoreGeo.dispose();
+    this.projMantleGeo.dispose();
+    this.projRingGeo.dispose();
+    this.projWakeGeo.dispose();
+    this.projHaloGeo.dispose();
+    const projKinds: ProjectileKind[] = [
+      'plasma',
+      'bfg',
+      'imp_fireball',
+      'spectre_orb',
+      'hell_bolt',
+      'boss_orb'
+    ];
+    for (let i = 0; i < projKinds.length; i++) {
+      const th = this.projThemes[projKinds[i]];
+      th.coreMat.dispose();
+      th.mantleMat.dispose();
+      th.ringMat.dispose();
+      th.wakeMat.dispose();
+      th.haloMat.dispose();
+    }
+    this.projectilePool.length = 0;
+
+    this.particleQuadGeo.dispose();
+    this.smokeQuadGeo.dispose();
+    this.gibChunkGeo.dispose();
+    this.bloodDropPbrMat.dispose();
+    this.bloodDropBasicMat.dispose();
+    this.gibChunkPbrMat.dispose();
+    this.gibChunkBasicMat.dispose();
+    this.smokeMistMat.dispose();
+    this.sparkStreakMat.dispose();
+    this.fireGlowMat.dispose();
+    this.bloodDropMesh.dispose();
+    this.gibChunkMesh.dispose();
+    this.smokeMistMesh.dispose();
+    this.sparkStreakMesh.dispose();
+    this.fireGlowMesh.dispose();
+
+    for (let i = 0; i < this.fxTextures.length; i++) {
+      this.fxTextures[i].dispose();
+    }
+    this.fxTextures.length = 0;
 
     this.beaconDomeGeo.dispose();
     this.beaconDomeMat.dispose();
@@ -1577,7 +1641,6 @@ export class ThreeRenderer {
 
     this.flashlight.shadow.map?.dispose();
     this.webgl.dispose();
-    this.overlayCanvas.remove();
     this.glCanvas.style.imageRendering = this.prevCanvasImageRendering;
   }
 
@@ -1688,6 +1751,12 @@ export class ThreeRenderer {
       for (let i = 0; i < this.switchEntries.length; i++) {
         const sw = this.switchEntries[i];
         sw.mesh.material = this.getWallMaterial(sw.currentTexId, usePbr);
+      }
+      if (this.bloodDropMesh) {
+        this.bloodDropMesh.material = usePbr ? this.bloodDropPbrMat : this.bloodDropBasicMat;
+      }
+      if (this.gibChunkMesh) {
+        this.gibChunkMesh.material = usePbr ? this.gibChunkPbrMat : this.gibChunkBasicMat;
       }
     }
   }
@@ -4574,6 +4643,7 @@ export class ThreeRenderer {
     eyeY: number,
     elapsedSeconds: number,
     billboards: readonly BillboardSprite[],
+    projectiles: readonly ProjectileEntity[],
     dynamicLights: readonly DynamicLight[],
     ambientLightBias: number,
     flashlightPower: number
@@ -4630,7 +4700,7 @@ export class ThreeRenderer {
     const px = player.x;
     const pz = player.y;
 
-    // 3A. Gameplay DynamicLights (muzzle flashes, plasma/BFG projectiles, explosions, flickering visors)
+    // 3A. Gameplay DynamicLights (muzzle flashes, 3D projectiles, explosions, flickering visors)
     for (let i = 0; i < dynamicLights.length && candCount < MAX_LIGHT_CANDIDATES; i++) {
       const dl = dynamicLights[i];
       if (dl.radius <= 0.05 || dl.intensity <= 0.1) continue;
@@ -4642,65 +4712,78 @@ export class ThreeRenderer {
 
       let ly = world.getFloorHeight(dl.x, dl.y) + 0.52;
       let lr = 1.0;
-      let lg = 0.72;
-      let lb = 0.36;
+      let lg = 0.62;
+      let lb = 0.24;
 
       if (distSq < 0.55 && player.muzzleFlash > 0.05) {
         ly = eyeY - 0.1;
       }
 
-      for (let bIdx = 0; bIdx < billboards.length; bIdx++) {
-        const b = billboards[bIdx];
-        if (!b.fullBright && b.spriteId < SpriteId.MARINE_CORPSE_SLUMPED) continue;
-        const bdx = b.x - dl.x;
-        const bdy = b.y - dl.y;
-        if (bdx * bdx + bdy * bdy > 0.25) continue;
+      // Match active 3D projectiles directly for exact 3D altitude `pr.z` and energy tint
+      let matchedProj = false;
+      for (let pIdx = 0; pIdx < projectiles.length; pIdx++) {
+        const pr = projectiles[pIdx];
+        if (!pr.alive) continue;
+        const pdx = pr.x - dl.x;
+        const pdy = pr.y - dl.y;
+        if (pdx * pdx + pdy * pdy > 0.2) continue;
 
-        ly = b.zOffset + b.scale * 0.5;
-        switch (b.spriteId) {
-          case SpriteId.PROJ_PLASMA:
-            lr = 0.32;
-            lg = 0.88;
+        ly = pr.z;
+        matchedProj = true;
+        switch (pr.kind) {
+          case 'plasma':
+            lr = 0.24;
+            lg = 0.86;
             lb = 1.0;
             break;
-          case SpriteId.PROJ_BFG:
-            lr = 0.36;
-            lg = 1.0;
-            lb = 0.48;
-            break;
-          case SpriteId.PROJ_IMP_FIREBALL:
-          case SpriteId.BARREL_EXP_0:
-          case SpriteId.BARREL_EXP_1:
-          case SpriteId.BARREL_EXP_2:
-          case SpriteId.BARREL_EXP_3:
-            lr = 1.0;
-            lg = 0.52;
-            lb = 0.16;
-            break;
-          case SpriteId.PROJ_SPECTRE_ORB:
-            lr = 0.74;
-            lg = 0.32;
-            lb = 1.0;
-            break;
-          case SpriteId.PROJ_HELL_BOLT:
+          case 'bfg':
             lr = 0.28;
             lg = 1.0;
-            lb = 0.42;
+            lb = 0.46;
             break;
-          case SpriteId.PROJ_BOSS_ORB:
+          case 'imp_fireball':
             lr = 1.0;
-            lg = 0.24;
-            lb = 0.18;
+            lg = 0.48;
+            lb = 0.14;
             break;
-          case SpriteId.MARINE_CORPSE_FALLEN_0:
-          case SpriteId.MARINE_CORPSE_FALLEN_1:
+          case 'spectre_orb':
+            lr = 0.72;
+            lg = 0.30;
+            lb = 1.0;
+            break;
+          case 'hell_bolt':
+            lr = 0.24;
+            lg = 1.0;
+            lb = 0.40;
+            break;
+          case 'boss_orb':
+            lr = 1.0;
+            lg = 0.22;
+            lb = 0.16;
+            break;
+        }
+        break;
+      }
+
+      if (!matchedProj) {
+        for (let bIdx = 0; bIdx < billboards.length; bIdx++) {
+          const b = billboards[bIdx];
+          if (
+            b.spriteId !== SpriteId.MARINE_CORPSE_FALLEN_0 &&
+            b.spriteId !== SpriteId.MARINE_CORPSE_FALLEN_1
+          ) {
+            continue;
+          }
+          const bdx = b.x - dl.x;
+          const bdy = b.y - dl.y;
+          if (bdx * bdx + bdy * bdy <= 0.25) {
             lr = 0.45;
             lg = 0.76;
             lb = 1.0;
             ly = b.zOffset + 0.18;
             break;
+          }
         }
-        break;
       }
 
       const c = this.lightCandidates[candCount++];
@@ -4938,8 +5021,515 @@ export class ThreeRenderer {
   }
 
   // ===========================================================================
-  // 3D BILLBOARD ENTITIES & ZERO-ALLOCATION INSTANCED PARTICLES
+  // 3D BILLBOARDS, VOLUMETRIC 3D PROJECTILES & PROCEDURAL SOFT 3D PARTICLES
   // ===========================================================================
+
+  private initParticlesAndProjectiles3D(): void {
+    const texSize = 64;
+    const radialGlowData = new Uint8Array(texSize * texSize * 4);
+    const wetDropletData = new Uint8Array(texSize * texSize * 4);
+    const smokeCloudData = new Uint8Array(texSize * texSize * 4);
+    const sparkNeedleData = new Uint8Array(texSize * texSize * 4);
+
+    for (let y = 0; y < texSize; y++) {
+      const ny = (y / (texSize - 1)) * 2 - 1;
+      for (let x = 0; x < texSize; x++) {
+        const nx = (x / (texSize - 1)) * 2 - 1;
+        const o = (y * texSize + x) * 4;
+        const r = Math.hypot(nx, ny);
+        const ang = Math.atan2(ny, nx);
+
+        // 1. Smooth radial glow with zero corner bleeding (projectiles & thermal flash cores)
+        const glowFalloff = clamp01(1.0 - r * 1.04);
+        const glowAlpha = Math.pow(glowFalloff, 2.25);
+        const hotCenter = clamp01(1.0 - r * 2.1);
+        radialGlowData[o] = clampByte(220 + hotCenter * 35);
+        radialGlowData[o + 1] = clampByte(215 + hotCenter * 40);
+        radialGlowData[o + 2] = clampByte(210 + hotCenter * 45);
+        radialGlowData[o + 3] = clampByte(glowAlpha * 255);
+
+        // 2. Organic irregular wet arterial blood droplet silhouette with subtle liquid sheen
+        const lobe =
+          0.74 +
+          0.11 * Math.sin(ang * 3.0 + 0.7) +
+          0.07 * Math.cos(ang * 5.0 - 1.2) +
+          0.05 * Math.sin(ang * 7.0 + 2.1);
+        const dropEdge = clamp01((lobe - r) * 5.5);
+        const specGlint = clamp01(1.0 - Math.hypot(nx + 0.24, ny + 0.26) * 2.8);
+        const dropLum = clampByte(185 + specGlint * 70);
+        wetDropletData[o] = dropLum;
+        wetDropletData[o + 1] = clampByte(165 + specGlint * 80);
+        wetDropletData[o + 2] = clampByte(165 + specGlint * 80);
+        wetDropletData[o + 3] = clampByte(dropEdge * 255);
+
+        // 3. Multi-octave FBM wispy smoke / ash / blood micro-aerosol puff
+        const fbm =
+          terrainValueNoise(nx * 1.8 + 4.1, ny * 1.8 - 2.3, 1.0, 7103) * 0.55 +
+          terrainValueNoise(nx * 3.7 - 1.7, ny * 3.7 + 5.2, 1.0, 7331) * 0.3 +
+          terrainValueNoise(nx * 7.2, ny * 7.2, 1.0, 7549) * 0.15;
+        const radialMask = Math.pow(clamp01(1.0 - r * 1.03), 1.65);
+        const puffAlpha = clamp01((radialMask * (0.52 + fbm * 0.78) - 0.04) * 1.15);
+        const puffShade = clampByte(185 + fbm * 70);
+        smokeCloudData[o] = puffShade;
+        smokeCloudData[o + 1] = puffShade;
+        smokeCloudData[o + 2] = puffShade;
+        smokeCloudData[o + 3] = clampByte(puffAlpha * 255);
+
+        // 4. Razor-thin incandescent spark streak along local X axis
+        const taperX = clamp01(1.0 - Math.abs(nx) * 1.02);
+        const widthEnv = Math.max(0.08, Math.pow(taperX, 0.65) * 0.55);
+        const taperY = clamp01(1.0 - Math.abs(ny) / widthEnv);
+        const sparkAlpha = Math.pow(taperX * taperY, 1.45);
+        const sparkCore = clamp01(1.0 - Math.abs(ny) * 3.4);
+        sparkNeedleData[o] = 255;
+        sparkNeedleData[o + 1] = clampByte(212 + sparkCore * 43);
+        sparkNeedleData[o + 2] = clampByte(175 + sparkCore * 80);
+        sparkNeedleData[o + 3] = clampByte(sparkAlpha * 255);
+      }
+    }
+
+    const createFxTex = (data: Uint8Array): THREE.DataTexture => {
+      const tex = new THREE.DataTexture(data, texSize, texSize, THREE.RGBAFormat);
+      tex.colorSpace = THREE.SRGBColorSpace;
+      tex.wrapS = THREE.ClampToEdgeWrapping;
+      tex.wrapT = THREE.ClampToEdgeWrapping;
+      tex.magFilter = THREE.LinearFilter;
+      tex.minFilter = THREE.LinearMipmapLinearFilter;
+      tex.generateMipmaps = true;
+      tex.needsUpdate = true;
+      this.fxTextures.push(tex);
+      return tex;
+    };
+
+    const radialGlowTex = createFxTex(radialGlowData);
+    const wetDropletTex = createFxTex(wetDropletData);
+    const smokeCloudTex = createFxTex(smokeCloudData);
+    const sparkNeedleTex = createFxTex(sparkNeedleData);
+
+    // --- A. Initialize Fixed 3D Volumetric Projectile Pool ---
+    this.projCoreGeo = new THREE.IcosahedronGeometry(1.0, 1);
+    this.projMantleGeo = new THREE.IcosahedronGeometry(1.38, 1);
+    this.projRingGeo = new THREE.TorusGeometry(1.58, 0.13, 6, 16);
+    const wakeCone = new THREE.ConeGeometry(0.86, 2.75, 8, 1, true);
+    // Orient cone so apex trails backward at local (0, 0, -2.75) while open rim sits around core (0, 0, 0)
+    wakeCone.rotateX(-Math.PI * 0.5);
+    wakeCone.translate(0, 0, -1.375);
+    this.projWakeGeo = wakeCone;
+    this.projHaloGeo = new THREE.PlaneGeometry(3.8, 3.8);
+
+    const makeTheme = (
+      coreHex: number,
+      mantleHex: number,
+      ringHex: number,
+      wakeHex: number,
+      haloHex: number,
+      hasRing: boolean,
+      elongate: number,
+      baseScale: number
+    ): ProjectileMaterialTheme => ({
+      coreMat: new THREE.MeshBasicMaterial({ color: coreHex, fog: true }),
+      mantleMat: new THREE.MeshBasicMaterial({
+        color: mantleHex,
+        transparent: true,
+        opacity: 0.56,
+        blending: THREE.AdditiveBlending,
+        depthWrite: false,
+        wireframe: false,
+        fog: true
+      }),
+      ringMat: new THREE.MeshBasicMaterial({
+        color: ringHex,
+        transparent: true,
+        opacity: 0.72,
+        blending: THREE.AdditiveBlending,
+        depthWrite: false,
+        fog: true
+      }),
+      wakeMat: new THREE.MeshBasicMaterial({
+        map: radialGlowTex,
+        color: wakeHex,
+        transparent: true,
+        opacity: 0.45,
+        blending: THREE.AdditiveBlending,
+        depthWrite: false,
+        side: THREE.DoubleSide,
+        fog: true
+      }),
+      haloMat: new THREE.MeshBasicMaterial({
+        map: radialGlowTex,
+        color: haloHex,
+        transparent: true,
+        opacity: 0.84,
+        blending: THREE.AdditiveBlending,
+        depthWrite: false,
+        side: THREE.DoubleSide,
+        fog: true
+      }),
+      hasRing,
+      elongate,
+      baseScale
+    });
+
+    this.projThemes = {
+      plasma: makeTheme(0xebffff, 0x18c8ff, 0x56e4ff, 0x10a4ff, 0x26d4ff, false, 1.55, 0.082),
+      bfg: makeTheme(0xeaffef, 0x20ff62, 0x62ff94, 0x16d84e, 0x2aff68, true, 1.05, 0.215),
+      imp_fireball: makeTheme(0xfff2b8, 0xff5a14, 0xff9a28, 0xe0340a, 0xff6e1c, false, 1.32, 0.098),
+      spectre_orb: makeTheme(0xd4f8ff, 0x8e2cff, 0x56dcff, 0x6e18e6, 0x9e44ff, true, 1.12, 0.105),
+      hell_bolt: makeTheme(0xe6ffd8, 0x28f058, 0x7aff8c, 0x18c842, 0x38ff68, false, 1.68, 0.108),
+      boss_orb: makeTheme(0xffe6be, 0xff1e16, 0xff8420, 0xc8100c, 0xff2c1c, true, 1.18, 0.165)
+    };
+
+    const initTheme = this.projThemes.plasma;
+    for (let i = 0; i < MAX_PROJECTILE_3D_POOL; i++) {
+      const group = new THREE.Group();
+      group.visible = false;
+
+      const coreMesh = new THREE.Mesh(this.projCoreGeo, initTheme.coreMat);
+      coreMesh.renderOrder = 3;
+      const mantleMesh = new THREE.Mesh(this.projMantleGeo, initTheme.mantleMat);
+      mantleMesh.renderOrder = 4;
+      const ringMesh = new THREE.Mesh(this.projRingGeo, initTheme.ringMat);
+      ringMesh.renderOrder = 4;
+      const wakeMesh = new THREE.Mesh(this.projWakeGeo, initTheme.wakeMat);
+      wakeMesh.renderOrder = 4;
+      const haloMesh = new THREE.Mesh(this.projHaloGeo, initTheme.haloMat);
+      haloMesh.renderOrder = 5;
+
+      group.add(coreMesh, mantleMesh, ringMesh, wakeMesh, haloMesh);
+      this.projectileGroup.add(group);
+
+      this.projectilePool.push({
+        group,
+        coreMesh,
+        mantleMesh,
+        ringMesh,
+        wakeMesh,
+        haloMesh,
+        lastKind: null
+      });
+    }
+
+    // --- B. Initialize 5 Specialized Zero-Allocation Instanced 3D Particle Meshes ---
+    this.particleQuadGeo = new THREE.PlaneGeometry(1, 1);
+    this.smokeQuadGeo = new THREE.PlaneGeometry(1, 1);
+    this.smokeMistOpacities = new Float32Array(MAX_PARTICLE_INSTANCES);
+    this.smokeMistOpacities.fill(1.0);
+    this.smokeOpacityAttr = new THREE.InstancedBufferAttribute(this.smokeMistOpacities, 1);
+    this.smokeOpacityAttr.setUsage(THREE.DynamicDrawUsage);
+    this.smokeQuadGeo.setAttribute('instanceOpacity', this.smokeOpacityAttr);
+
+    // Asymmetric 3D faceted organic gore chunk geometry
+    const gibGeo = new THREE.IcosahedronGeometry(0.55, 0);
+    const gibPos = gibGeo.getAttribute('position') as THREE.BufferAttribute;
+    for (let v = 0; v < gibPos.count; v++) {
+      const vx = gibPos.getX(v);
+      const vy = gibPos.getY(v);
+      const vz = gibPos.getZ(v);
+      gibPos.setXYZ(v, vx * 1.18, vy * 0.78, vz * (0.92 + ((v & 1) ? 0.16 : -0.12)));
+    }
+    gibGeo.computeVertexNormals();
+    this.gibChunkGeo = gibGeo;
+
+    this.bloodDropPbrMat = new THREE.MeshStandardMaterial({
+      map: wetDropletTex,
+      color: 0xffffff,
+      roughness: 0.14,
+      metalness: 0.0,
+      alphaTest: 0.24,
+      side: THREE.DoubleSide
+    });
+    this.bloodDropBasicMat = new THREE.MeshLambertMaterial({
+      map: wetDropletTex,
+      color: 0xffffff,
+      alphaTest: 0.24,
+      side: THREE.DoubleSide
+    });
+
+    this.gibChunkPbrMat = new THREE.MeshStandardMaterial({
+      color: 0xffffff,
+      roughness: 0.34,
+      metalness: 0.0
+    });
+    this.gibChunkBasicMat = new THREE.MeshLambertMaterial({
+      color: 0xffffff
+    });
+
+    this.smokeMistMat = new THREE.MeshBasicMaterial({
+      map: smokeCloudTex,
+      color: 0xffffff,
+      transparent: true,
+      depthWrite: false,
+      blending: THREE.NormalBlending,
+      side: THREE.DoubleSide,
+      fog: true
+    });
+    this.smokeMistMat.onBeforeCompile = (shader) => {
+      shader.vertexShader = shader.vertexShader
+        .replace(
+          '#include <common>',
+          '#include <common>\nattribute float instanceOpacity;\nvarying float vInstanceOpacity;'
+        )
+        .replace(
+          '#include <begin_vertex>',
+          '#include <begin_vertex>\nvInstanceOpacity = instanceOpacity;'
+        );
+      shader.fragmentShader = shader.fragmentShader
+        .replace(
+          '#include <common>',
+          '#include <common>\nvarying float vInstanceOpacity;'
+        )
+        .replace(
+          '#include <color_fragment>',
+          '#include <color_fragment>\ndiffuseColor.a *= vInstanceOpacity;'
+        );
+    };
+    this.smokeMistMat.customProgramCacheKey = () => 'pb-smoke-inst-opacity-v1';
+
+    this.sparkStreakMat = new THREE.MeshBasicMaterial({
+      map: sparkNeedleTex,
+      color: 0xffffff,
+      transparent: true,
+      depthWrite: false,
+      blending: THREE.AdditiveBlending,
+      side: THREE.DoubleSide,
+      fog: true
+    });
+
+    this.fireGlowMat = new THREE.MeshBasicMaterial({
+      map: radialGlowTex,
+      color: 0xffffff,
+      transparent: true,
+      depthWrite: false,
+      blending: THREE.AdditiveBlending,
+      side: THREE.DoubleSide,
+      fog: true
+    });
+
+    const createInstanced = (
+      geo: THREE.BufferGeometry,
+      mat: THREE.Material,
+      maxCount: number,
+      renderOrder: number
+    ): { mesh: THREE.InstancedMesh; colors: Float32Array } => {
+      const mesh = new THREE.InstancedMesh(geo, mat, maxCount);
+      mesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
+      const colors = new Float32Array(maxCount * 3);
+      colors.fill(1.0);
+      mesh.instanceColor = new THREE.InstancedBufferAttribute(colors, 3);
+      mesh.instanceColor.setUsage(THREE.DynamicDrawUsage);
+      mesh.count = 0;
+      mesh.frustumCulled = false;
+      mesh.renderOrder = renderOrder;
+      this.scene.add(mesh);
+      return { mesh, colors };
+    };
+
+    const gibInst = createInstanced(this.gibChunkGeo, this.gibChunkPbrMat, MAX_GIB_INSTANCES, 2);
+    this.gibChunkMesh = gibInst.mesh;
+    this.gibChunkColors = gibInst.colors;
+
+    const bloodInst = createInstanced(
+      this.particleQuadGeo,
+      this.bloodDropPbrMat,
+      MAX_PARTICLE_INSTANCES,
+      2
+    );
+    this.bloodDropMesh = bloodInst.mesh;
+    this.bloodDropColors = bloodInst.colors;
+
+    const smokeInst = createInstanced(
+      this.smokeQuadGeo,
+      this.smokeMistMat,
+      MAX_PARTICLE_INSTANCES,
+      4
+    );
+    this.smokeMistMesh = smokeInst.mesh;
+    this.smokeMistColors = smokeInst.colors;
+
+    const fireInst = createInstanced(
+      this.particleQuadGeo,
+      this.fireGlowMat,
+      MAX_PARTICLE_INSTANCES,
+      5
+    );
+    this.fireGlowMesh = fireInst.mesh;
+    this.fireGlowColors = fireInst.colors;
+
+    const sparkInst = createInstanced(
+      this.particleQuadGeo,
+      this.sparkStreakMat,
+      MAX_PARTICLE_INSTANCES,
+      6
+    );
+    this.sparkStreakMesh = sparkInst.mesh;
+    this.sparkStreakColors = sparkInst.colors;
+  }
+
+  private populateViewmodelLightEnv(
+    map: LevelMap,
+    cellX: number,
+    cellY: number,
+    cellIdx: number,
+    player: PlayerState,
+    eyeY: number,
+    ambientLightBias: number,
+    flashlightPower: number
+  ): void {
+    const env = this.vmLightEnv;
+    const fx = map.lightFxGrid[cellIdx];
+    let rawLight = map.lightGrid[cellIdx] + ambientLightBias * 0.4;
+    if (fx === LightFxKind.FLICKER) {
+      const flSeed = this.computeFlickerSeed(cellX, cellY);
+      rawLight += (this.flickerLut[flSeed] - 0.65) * 12;
+    }
+
+    const lum = Math.max(0.08, this.computeSectorBaseLum(rawLight));
+    env.sectorLum = lum;
+    env.hemiSkyColor.copy(this.hemiLight.color);
+    env.hemiGroundColor.copy(this.hemiLight.groundColor);
+    env.flashlightPower = clamp01(flashlightPower);
+
+    if (fx === LightFxKind.EMERGENCY_RED) {
+      const emSeed = this.computeEmergencySeed(cellX, cellY);
+      const p = this.alarmPulseLut[emSeed];
+      env.tintR = 0.88 + p * 0.85;
+      env.tintG = 0.72 - p * 0.36;
+      env.tintB = 0.72 - p * 0.36;
+    } else if (ambientLightBias > 0.5) {
+      const furyT = clamp01(ambientLightBias / 8);
+      env.tintR = 1.0 + furyT * 0.32;
+      env.tintG = 1.0 - furyT * 0.14;
+      env.tintB = 1.0 - furyT * 0.16;
+    } else {
+      env.tintR = 1.0;
+      env.tintG = 1.0;
+      env.tintB = 1.0;
+    }
+
+    // Transform up to 2 nearest active world PointLights into viewmodel camera-local space
+    env.nearLight1Active = false;
+    env.nearLight2Active = false;
+    let found = 0;
+
+    for (let i = 0; i < this.activePointLightBudget && found < 2; i++) {
+      const pl = this.pointLightPool[i];
+      if (pl.intensity <= 0.18) continue;
+
+      const dx = pl.position.x - player.x;
+      const dy = pl.position.y - eyeY;
+      const dz = pl.position.z - player.y;
+      const distSq = dx * dx + dy * dy + dz * dz;
+      // Skip player's own muzzle transient light (<0.55m) since Viewmodel3D drives its own exact 3D barrel flash
+      if (distSq < 0.32 && player.muzzleFlash > 0.1) continue;
+      if (distSq > 144) continue;
+
+      this.tempVecA.copy(pl.position).applyMatrix4(this.camera.matrixWorldInverse);
+      const len = this.tempVecA.length();
+      if (len > 2.6) {
+        this.tempVecA.multiplyScalar(2.6 / len);
+      } else if (len < 0.65 && len > 1e-4) {
+        this.tempVecA.multiplyScalar(0.65 / len);
+      }
+
+      const atten = clamp01(1.0 - Math.sqrt(distSq) / Math.max(2.5, pl.distance * 1.15));
+      const effIntensity = pl.intensity * atten;
+      if (effIntensity <= 0.08) continue;
+
+      if (found === 0) {
+        env.nearLight1Active = true;
+        env.nearLight1PosCam.copy(this.tempVecA);
+        env.nearLight1Color.copy(pl.color);
+        env.nearLight1Intensity = effIntensity;
+      } else {
+        env.nearLight2Active = true;
+        env.nearLight2PosCam.copy(this.tempVecA);
+        env.nearLight2Color.copy(pl.color);
+        env.nearLight2Intensity = effIntensity;
+      }
+      found++;
+    }
+  }
+
+  private updateProjectiles3D(
+    elapsedSeconds: number,
+    player: PlayerState,
+    projectiles: readonly ProjectileEntity[]
+  ): void {
+    const camQuat = this.camera.quaternion;
+    let used = 0;
+
+    for (let i = 0; i < projectiles.length && used < MAX_PROJECTILE_3D_POOL; i++) {
+      const pr = projectiles[i];
+      if (!pr.alive) continue;
+
+      const dx = pr.x - player.x;
+      const dz = pr.y - player.y;
+      if (dx * dx + dz * dz > 1225) continue;
+
+      const slot = this.projectilePool[used++];
+      const theme = this.projThemes[pr.kind] ?? this.projThemes.plasma;
+
+      if (slot.lastKind !== pr.kind) {
+        slot.lastKind = pr.kind;
+        slot.coreMesh.material = theme.coreMat;
+        slot.mantleMesh.material = theme.mantleMat;
+        slot.ringMesh.material = theme.ringMat;
+        slot.wakeMesh.material = theme.wakeMat;
+        slot.haloMesh.material = theme.haloMat;
+        slot.ringMesh.visible = theme.hasRing;
+      }
+
+      slot.group.visible = true;
+      slot.group.position.set(pr.x, pr.z, pr.y);
+
+      // Align projectile group +Z along 3D flight velocity vector `(pr.vx, pr.vz, pr.vy)`
+      this.tempVecA.set(pr.vx, pr.vz, pr.vy);
+      const speed = this.tempVecA.length();
+      if (speed > 0.01) {
+        this.tempVecA.multiplyScalar(1 / speed);
+        slot.group.quaternion.setFromUnitVectors(this.unitZVec, this.tempVecA);
+      } else {
+        slot.group.quaternion.identity();
+      }
+
+      const pulse = 1.0 + 0.14 * Math.sin(elapsedSeconds * 22.0 + pr.id * 2.1);
+      const s = theme.baseScale;
+      slot.coreMesh.scale.set(s * 0.92, s * 0.92, s * theme.elongate);
+      slot.coreMesh.rotation.set(
+        elapsedSeconds * 5.4 + pr.id,
+        elapsedSeconds * 7.2,
+        elapsedSeconds * 6.1
+      );
+
+      slot.mantleMesh.scale.set(s * pulse, s * pulse, s * theme.elongate * (0.95 + pulse * 0.12));
+      slot.mantleMesh.rotation.set(
+        -elapsedSeconds * 6.5,
+        elapsedSeconds * 4.8 + pr.id,
+        -elapsedSeconds * 8.2
+      );
+
+      if (theme.hasRing) {
+        slot.ringMesh.scale.setScalar(s * (0.92 + pulse * 0.15));
+        slot.ringMesh.rotation.set(
+          elapsedSeconds * 9.5 + pr.id,
+          elapsedSeconds * 7.8,
+          elapsedSeconds * 5.2
+        );
+      }
+
+      slot.wakeMesh.scale.set(s * 0.95, s * 0.95, s * (0.85 + theme.elongate * 0.55));
+
+      // Keep soft additive halo facing the camera regardless of group velocity orientation
+      this.instQuat.copy(slot.group.quaternion).invert().multiply(camQuat);
+      slot.haloMesh.quaternion.copy(this.instQuat);
+      slot.haloMesh.scale.setScalar(s * (1.05 + pulse * 0.16));
+    }
+
+    for (let i = used; i < this.activeProjectileCount; i++) {
+      this.projectilePool[i].group.visible = false;
+    }
+    this.activeProjectileCount = used;
+  }
 
   private updateBillboards(
     map: LevelMap,
@@ -4950,7 +5540,6 @@ export class ThreeRenderer {
   ): void {
     // Cylindrical Y-axis billboard rotation so vertical [zOffset..zOffset+scale] matches hitscan headshots 100%
     const cylindricalRotY = -viewAngle - Math.PI * 0.5;
-    const camQuat = this.camera.quaternion;
     const shadowsActive = this.flashlightShadows !== 'off';
 
     const mapMaskX = map.width - 1;
@@ -4962,6 +5551,8 @@ export class ThreeRenderer {
 
     for (let i = 0; i < count && used < MAX_BILLBOARD_POOL; i++) {
       const sp = billboards[i];
+      if (isProjectileSprite(sp.spriteId)) continue;
+
       const dx = sp.x - player.x;
       const dz = sp.y - player.y;
       if (dx * dx + dz * dz > 1024) continue; // >32m cull
@@ -4971,39 +5562,25 @@ export class ThreeRenderer {
       mesh.visible = true;
       mesh.material = this.resolveBillboardMaterial(sp.spriteId, sp.fullBright, sp.tintMode);
 
-      const isProj = isProjectileSprite(sp.spriteId);
       const cx = (sp.x | 0) & mapMaskX;
       const cy = (sp.y | 0) & mapMaskY;
       const cIdx = (cy << shift) + cx;
 
-      if (isProj) {
-        // Projectiles pivot spherically around their exact 3D center (sp.x, sp.zOffset + 0.5*scale, sp.y)
-        const halfS = sp.scale * 0.5;
-        const camEl = this.camera.matrixWorld.elements;
-        mesh.position.set(
-          sp.x - camEl[4] * halfS,
-          sp.zOffset + halfS - camEl[5] * halfS,
-          sp.y - camEl[6] * halfS
-        );
-        mesh.quaternion.copy(camQuat);
-      } else {
-        // Keep ground decals/corpses/pickups/barrels flush above displaced rocky terrain while keeping enemy headshots hitscan-true
-        const isEnemySprite =
-          sp.spriteId >= SpriteId.ENEMY_SPRITE_BASE &&
-          sp.spriteId < SpriteId.MARINE_CORPSE_SLUMPED;
-        let terrainLift = 0;
-        if (!isEnemySprite) {
-          const cellFloor = map.floorHeightGrid[cIdx];
-          if (sp.zOffset <= cellFloor + 0.28) {
-            terrainLift = Math.max(-0.02, this.sampleVisualFloorOffset(map, sp.x, sp.y));
-          }
+      // Keep ground decals/corpses/pickups/barrels flush above displaced rocky terrain while keeping enemy headshots hitscan-true
+      const isEnemySprite =
+        sp.spriteId >= SpriteId.ENEMY_SPRITE_BASE &&
+        sp.spriteId < SpriteId.MARINE_CORPSE_SLUMPED;
+      let terrainLift = 0;
+      if (!isEnemySprite) {
+        const cellFloor = map.floorHeightGrid[cIdx];
+        if (sp.zOffset <= cellFloor + 0.28) {
+          terrainLift = Math.max(-0.02, this.sampleVisualFloorOffset(map, sp.x, sp.y));
         }
-        mesh.position.set(sp.x, sp.zOffset + terrainLift + 0.003, sp.y);
-        mesh.rotation.set(0, cylindricalRotY, 0);
       }
-
+      mesh.position.set(sp.x, sp.zOffset + terrainLift + 0.003, sp.y);
+      mesh.rotation.set(0, cylindricalRotY, 0);
       mesh.scale.set(sp.scale, sp.scale, 1);
-      mesh.castShadow = shadowsActive && !sp.fullBright && !isProj && sp.scale >= 0.48;
+      mesh.castShadow = shadowsActive && !sp.fullBright && sp.scale >= 0.48;
 
       // Sync sector lighting, FLICKER & EMERGENCY_RED tint using the exact same cluster seeds as the 3D luminaires!
       let sr = 1;
@@ -5063,16 +5640,21 @@ export class ThreeRenderer {
   }
 
   private updateParticles(
+    map: LevelMap,
     particles: readonly Particle25D[],
-    hasActiveParticles: boolean
+    hasActiveParticles: boolean,
+    elapsedSeconds: number,
+    ambientLightBias: number
   ): void {
     if (!hasActiveParticles || particles.length === 0) {
-      if (this.litParticleMesh.count !== 0) this.litParticleMesh.count = 0;
-      if (this.glowParticleMesh.count !== 0) this.glowParticleMesh.count = 0;
+      if (this.bloodDropMesh.count !== 0) this.bloodDropMesh.count = 0;
+      if (this.gibChunkMesh.count !== 0) this.gibChunkMesh.count = 0;
+      if (this.smokeMistMesh.count !== 0) this.smokeMistMesh.count = 0;
+      if (this.sparkStreakMesh.count !== 0) this.sparkStreakMesh.count = 0;
+      if (this.fireGlowMesh.count !== 0) this.fireGlowMesh.count = 0;
       return;
     }
 
-    // Extract camera right (col 0) & up (col 1) world basis directly from matrixWorld (zero object churn)
     const camEl = this.camera.matrixWorld.elements;
     const rx = camEl[0];
     const ry = camEl[1];
@@ -5084,32 +5666,55 @@ export class ThreeRenderer {
     const fy = camEl[9];
     const fz = camEl[10];
 
-    const litMatrices = this.litParticleMesh.instanceMatrix.array as Float32Array;
-    const glowMatrices = this.glowParticleMesh.instanceMatrix.array as Float32Array;
-    const litColors = this.litParticleColors;
-    const glowColors = this.glowParticleColors;
+    const bloodMats = this.bloodDropMesh.instanceMatrix.array as Float32Array;
+    const gibMats = this.gibChunkMesh.instanceMatrix.array as Float32Array;
+    const smokeMats = this.smokeMistMesh.instanceMatrix.array as Float32Array;
+    const sparkMats = this.sparkStreakMesh.instanceMatrix.array as Float32Array;
+    const fireMats = this.fireGlowMesh.instanceMatrix.array as Float32Array;
+
+    const bloodCols = this.bloodDropColors;
+    const gibCols = this.gibChunkColors;
+    const smokeCols = this.smokeMistColors;
+    const smokeOps = this.smokeMistOpacities;
+    const sparkCols = this.sparkStreakColors;
+    const fireCols = this.fireGlowColors;
 
     const density = this.particleDensity;
-    const sizeScale = density === 'high' ? 1.08 : 1.0;
+    const isLowPreset = this.graphicsPreset === 'low' || density === 'low';
+    const sizeScale = density === 'high' ? 1.05 : 1.0;
     const isLE = this.isLittleEndian;
     const inv255 = 1 / 255;
 
-    let litCount = 0;
-    let glowCount = 0;
+    const mapMaskX = map.width - 1;
+    const mapMaskY = map.height - 1;
+    const shift = map.widthShift;
+
+    let bloodCount = 0;
+    let gibCount = 0;
+    let smokeCount = 0;
+    let sparkCount = 0;
+    let fireCount = 0;
 
     for (let i = 0; i < particles.length; i++) {
       const pt = particles[i];
       if (!pt.active) continue;
 
-      // Deterministic index thinning so live Particle Density settings never cause per-frame flicker
-      if (density === 'low') {
-        if (i % 3 !== 0) continue;
+      const kind = pt.kind ?? (pt.fullBright ? 'energy' : 'blood_drop');
+
+      // Graphics Settings thinning: aggressively simplify smoke/mist fill-rate in Low preset
+      if (isLowPreset) {
+        if (kind === 'smoke' || kind === 'blood_mist') {
+          if ((i & 3) !== 0) continue;
+        } else if (i % 3 !== 0) {
+          continue;
+        }
       } else if (density === 'normal') {
         if ((i & 3) === 3) continue;
       }
 
-      const lifeRatio = pt.fullBright ? 1.0 : Math.max(0.28, pt.life / Math.max(0.001, pt.maxLife));
-      const s = Math.max(0.014, pt.size * lifeRatio * sizeScale);
+      const maxLife = Math.max(0.001, pt.maxLife);
+      const lifeRatio = clamp01(pt.life / maxLife);
+      const age = 1.0 - lifeRatio;
 
       const packed = pt.color;
       let cr: number;
@@ -5125,74 +5730,239 @@ export class ThreeRenderer {
         cb = srgbToLinear(((packed >>> 8) & 0xff) * inv255);
       }
 
-      if (pt.fullBright) {
-        if (glowCount >= MAX_PARTICLE_INSTANCES) continue;
-        const mOff = glowCount * 16;
-        glowMatrices[mOff] = rx * s;
-        glowMatrices[mOff + 1] = ry * s;
-        glowMatrices[mOff + 2] = rz * s;
-        glowMatrices[mOff + 3] = 0;
-        glowMatrices[mOff + 4] = ux * s;
-        glowMatrices[mOff + 5] = uy * s;
-        glowMatrices[mOff + 6] = uz * s;
-        glowMatrices[mOff + 7] = 0;
-        glowMatrices[mOff + 8] = fx * s;
-        glowMatrices[mOff + 9] = fy * s;
-        glowMatrices[mOff + 10] = fz * s;
-        glowMatrices[mOff + 11] = 0;
-        glowMatrices[mOff + 12] = pt.x;
-        glowMatrices[mOff + 13] = pt.z;
-        glowMatrices[mOff + 14] = pt.y;
-        glowMatrices[mOff + 15] = 1;
+      // 1. 3D Tumbling Organic Flesh & Bone Gib Chunks
+      if (kind === 'gib_chunk') {
+        if (gibCount >= MAX_GIB_INSTANCES) continue;
+        const s = Math.max(0.018, pt.size * (0.65 + 0.35 * lifeRatio) * sizeScale);
+        const spin = elapsedSeconds * (6.0 + (i & 7)) + i;
+        this.instPos.set(pt.x, pt.z, pt.y);
+        this.instEuler.set(spin, spin * 0.73, spin * 1.17);
+        this.instQuat.setFromEuler(this.instEuler);
+        this.instScale.set(s, s, s);
+        this.instMatrix.compose(this.instPos, this.instQuat, this.instScale);
+        this.instMatrix.toArray(gibMats, gibCount * 16);
 
-        const cOff = glowCount * 3;
-        glowColors[cOff] = cr;
-        glowColors[cOff + 1] = cg;
-        glowColors[cOff + 2] = cb;
-        glowCount++;
-      } else {
-        if (litCount >= MAX_PARTICLE_INSTANCES) continue;
-        const mOff = litCount * 16;
-        litMatrices[mOff] = rx * s;
-        litMatrices[mOff + 1] = ry * s;
-        litMatrices[mOff + 2] = rz * s;
-        litMatrices[mOff + 3] = 0;
-        litMatrices[mOff + 4] = ux * s;
-        litMatrices[mOff + 5] = uy * s;
-        litMatrices[mOff + 6] = uz * s;
-        litMatrices[mOff + 7] = 0;
-        litMatrices[mOff + 8] = fx * s;
-        litMatrices[mOff + 9] = fy * s;
-        litMatrices[mOff + 10] = fz * s;
-        litMatrices[mOff + 11] = 0;
-        litMatrices[mOff + 12] = pt.x;
-        litMatrices[mOff + 13] = pt.z;
-        litMatrices[mOff + 14] = pt.y;
-        litMatrices[mOff + 15] = 1;
-
-        // Slightly boost base blood/gib albedo so arterial splatter reads clearly under tactical lighting
-        const cOff = litCount * 3;
-        litColors[cOff] = Math.min(1, cr * 1.25);
-        litColors[cOff + 1] = Math.min(1, cg * 1.25);
-        litColors[cOff + 2] = Math.min(1, cb * 1.25);
-        litCount++;
+        const cOff = gibCount * 3;
+        gibCols[cOff] = Math.min(1, cr * 1.35);
+        gibCols[cOff + 1] = Math.min(1, cg * 1.35);
+        gibCols[cOff + 2] = Math.min(1, cb * 1.35);
+        gibCount++;
+        continue;
       }
+
+      // 2. Soft Expanding Smoke, Explosion Ash & Arterial Blood Micro-Aerosol
+      if (kind === 'smoke' || kind === 'blood_mist') {
+        if (smokeCount >= MAX_PARTICLE_INSTANCES) continue;
+        const expand = kind === 'smoke' ? 0.68 + age * 1.48 : 0.72 + age * 0.95;
+        const s = Math.max(0.025, pt.size * expand * sizeScale);
+        const rot = (i * 1.618 + age * ((i & 1) ? 1.15 : -1.15));
+        const cosR = Math.cos(rot) * s;
+        const sinR = Math.sin(rot) * s;
+
+        const mOff = smokeCount * 16;
+        smokeMats[mOff] = rx * cosR + ux * sinR;
+        smokeMats[mOff + 1] = ry * cosR + uy * sinR;
+        smokeMats[mOff + 2] = rz * cosR + uz * sinR;
+        smokeMats[mOff + 3] = 0;
+        smokeMats[mOff + 4] = -rx * sinR + ux * cosR;
+        smokeMats[mOff + 5] = -ry * sinR + uy * cosR;
+        smokeMats[mOff + 6] = -rz * sinR + uz * cosR;
+        smokeMats[mOff + 7] = 0;
+        smokeMats[mOff + 8] = fx * s;
+        smokeMats[mOff + 9] = fy * s;
+        smokeMats[mOff + 10] = fz * s;
+        smokeMats[mOff + 11] = 0;
+        smokeMats[mOff + 12] = pt.x;
+        smokeMats[mOff + 13] = pt.z;
+        smokeMats[mOff + 14] = pt.y;
+        smokeMats[mOff + 15] = 1;
+
+        // Modulate smoke/mist color by local sector luminance so dark corridors stay atmospheric
+        const cx = (pt.x | 0) & mapMaskX;
+        const cy = (pt.y | 0) & mapMaskY;
+        const cIdx = (cy << shift) + cx;
+        const secLum = Math.max(
+          0.22,
+          this.computeSectorBaseLum(map.lightGrid[cIdx] + ambientLightBias * 0.35)
+        );
+
+        const cOff = smokeCount * 3;
+        smokeCols[cOff] = cr * secLum;
+        smokeCols[cOff + 1] = cg * secLum;
+        smokeCols[cOff + 2] = cb * secLum;
+
+        const fadeIn = clamp01(age * 7.5);
+        const baseAlpha = kind === 'blood_mist' ? 0.62 : 0.76;
+        smokeOps[smokeCount] = fadeIn * Math.pow(lifeRatio, 1.35) * baseAlpha;
+        smokeCount++;
+        continue;
+      }
+
+      // 3. Razor-Thin Velocity-Aligned Incandescent 3D Sparks
+      if (kind === 'spark') {
+        if (sparkCount >= MAX_PARTICLE_INSTANCES) continue;
+        const vx3 = pt.vx;
+        const vy3 = pt.vz;
+        const vz3 = pt.vy;
+        const spd = Math.hypot(vx3, vy3, vz3);
+
+        const thick = Math.max(0.01, pt.size * (0.38 + 0.35 * lifeRatio) * sizeScale);
+        const len = Math.max(thick * 1.8, pt.size * (1.55 + Math.min(4.2, spd * 0.42)) * sizeScale);
+
+        let axX = rx;
+        let axY = ry;
+        let axZ = rz;
+        let ayX = ux;
+        let ayY = uy;
+        let ayZ = uz;
+
+        if (spd > 0.08) {
+          const invSpd = 1 / spd;
+          const dx = vx3 * invSpd;
+          const dy = vy3 * invSpd;
+          const dz = vz3 * invSpd;
+          // Cross camera forward `(fx, fy, fz)` with 3D velocity `(dx, dy, dz)` for camera-facing ribbon
+          let cxp = fy * dz - fz * dy;
+          let cyp = fz * dx - fx * dz;
+          let czp = fx * dy - fy * dx;
+          const cLen = Math.hypot(cxp, cyp, czp);
+          if (cLen > 1e-4) {
+            const invCLen = 1 / cLen;
+            cxp *= invCLen;
+            cyp *= invCLen;
+            czp *= invCLen;
+            axX = dx;
+            axY = dy;
+            axZ = dz;
+            ayX = cxp;
+            ayY = cyp;
+            ayZ = czp;
+          }
+        }
+
+        const mOff = sparkCount * 16;
+        sparkMats[mOff] = axX * len;
+        sparkMats[mOff + 1] = axY * len;
+        sparkMats[mOff + 2] = axZ * len;
+        sparkMats[mOff + 3] = 0;
+        sparkMats[mOff + 4] = ayX * thick;
+        sparkMats[mOff + 5] = ayY * thick;
+        sparkMats[mOff + 6] = ayZ * thick;
+        sparkMats[mOff + 7] = 0;
+        sparkMats[mOff + 8] = fx * thick;
+        sparkMats[mOff + 9] = fy * thick;
+        sparkMats[mOff + 10] = fz * thick;
+        sparkMats[mOff + 11] = 0;
+        sparkMats[mOff + 12] = pt.x;
+        sparkMats[mOff + 13] = pt.z;
+        sparkMats[mOff + 14] = pt.y;
+        sparkMats[mOff + 15] = 1;
+
+        const fade = Math.pow(lifeRatio, 0.75);
+        const cOff = sparkCount * 3;
+        sparkCols[cOff] = cr * fade;
+        sparkCols[cOff + 1] = cg * fade;
+        sparkCols[cOff + 2] = cb * fade;
+        sparkCount++;
+        continue;
+      }
+
+      // 4. Soft Radial Thermal Explosion Cores & Projectile Energy Wisps (`fire_core` / `energy`)
+      if (kind === 'fire_core' || kind === 'energy' || pt.fullBright) {
+        if (fireCount >= MAX_PARTICLE_INSTANCES) continue;
+        const grow = kind === 'fire_core' ? 0.72 + age * 1.15 : 0.55 + lifeRatio * 0.55;
+        const s = Math.max(0.02, pt.size * grow * sizeScale);
+
+        const mOff = fireCount * 16;
+        fireMats[mOff] = rx * s;
+        fireMats[mOff + 1] = ry * s;
+        fireMats[mOff + 2] = rz * s;
+        fireMats[mOff + 3] = 0;
+        fireMats[mOff + 4] = ux * s;
+        fireMats[mOff + 5] = uy * s;
+        fireMats[mOff + 6] = uz * s;
+        fireMats[mOff + 7] = 0;
+        fireMats[mOff + 8] = fx * s;
+        fireMats[mOff + 9] = fy * s;
+        fireMats[mOff + 10] = fz * s;
+        fireMats[mOff + 11] = 0;
+        fireMats[mOff + 12] = pt.x;
+        fireMats[mOff + 13] = pt.z;
+        fireMats[mOff + 14] = pt.y;
+        fireMats[mOff + 15] = 1;
+
+        const fade = Math.pow(lifeRatio, 1.25);
+        const cOff = fireCount * 3;
+        fireCols[cOff] = cr * fade;
+        fireCols[cOff + 1] = cg * fade;
+        fireCols[cOff + 2] = cb * fade;
+        fireCount++;
+        continue;
+      }
+
+      // 5. Wet Dark Arterial Blood Droplets (`blood_drop`)
+      if (bloodCount >= MAX_PARTICLE_INSTANCES) continue;
+      const dropScale = Math.max(0.012, pt.size * (0.48 + 0.52 * lifeRatio) * sizeScale);
+      const rot = i * 2.399;
+      const cosR = Math.cos(rot) * dropScale;
+      const sinR = Math.sin(rot) * dropScale;
+      // Subtle vertical gravity elongation while falling
+      const stretchY = 1.0 + Math.min(0.65, Math.abs(pt.vz) * 0.12);
+
+      const mOff = bloodCount * 16;
+      bloodMats[mOff] = rx * cosR + ux * sinR;
+      bloodMats[mOff + 1] = ry * cosR + uy * sinR;
+      bloodMats[mOff + 2] = rz * cosR + uz * sinR;
+      bloodMats[mOff + 3] = 0;
+      bloodMats[mOff + 4] = (-rx * sinR + ux * cosR) * stretchY;
+      bloodMats[mOff + 5] = (-ry * sinR + uy * cosR) * stretchY;
+      bloodMats[mOff + 6] = (-rz * sinR + uz * cosR) * stretchY;
+      bloodMats[mOff + 7] = 0;
+      bloodMats[mOff + 8] = fx * dropScale;
+      bloodMats[mOff + 9] = fy * dropScale;
+      bloodMats[mOff + 10] = fz * dropScale;
+      bloodMats[mOff + 11] = 0;
+      bloodMats[mOff + 12] = pt.x;
+      bloodMats[mOff + 13] = pt.z;
+      bloodMats[mOff + 14] = pt.y;
+      bloodMats[mOff + 15] = 1;
+
+      const cOff = bloodCount * 3;
+      bloodCols[cOff] = Math.min(1, cr * 1.28);
+      bloodCols[cOff + 1] = Math.min(1, cg * 1.28);
+      bloodCols[cOff + 2] = Math.min(1, cb * 1.28);
+      bloodCount++;
     }
 
-    this.litParticleMesh.count = litCount;
-    if (litCount > 0) {
-      this.litParticleMesh.instanceMatrix.needsUpdate = true;
-      if (this.litParticleMesh.instanceColor) {
-        this.litParticleMesh.instanceColor.needsUpdate = true;
-      }
+    this.bloodDropMesh.count = bloodCount;
+    if (bloodCount > 0) {
+      this.bloodDropMesh.instanceMatrix.needsUpdate = true;
+      if (this.bloodDropMesh.instanceColor) this.bloodDropMesh.instanceColor.needsUpdate = true;
     }
 
-    this.glowParticleMesh.count = glowCount;
-    if (glowCount > 0) {
-      this.glowParticleMesh.instanceMatrix.needsUpdate = true;
-      if (this.glowParticleMesh.instanceColor) {
-        this.glowParticleMesh.instanceColor.needsUpdate = true;
-      }
+    this.gibChunkMesh.count = gibCount;
+    if (gibCount > 0) {
+      this.gibChunkMesh.instanceMatrix.needsUpdate = true;
+      if (this.gibChunkMesh.instanceColor) this.gibChunkMesh.instanceColor.needsUpdate = true;
+    }
+
+    this.smokeMistMesh.count = smokeCount;
+    if (smokeCount > 0) {
+      this.smokeMistMesh.instanceMatrix.needsUpdate = true;
+      if (this.smokeMistMesh.instanceColor) this.smokeMistMesh.instanceColor.needsUpdate = true;
+      this.smokeOpacityAttr.needsUpdate = true;
+    }
+
+    this.sparkStreakMesh.count = sparkCount;
+    if (sparkCount > 0) {
+      this.sparkStreakMesh.instanceMatrix.needsUpdate = true;
+      if (this.sparkStreakMesh.instanceColor) this.sparkStreakMesh.instanceColor.needsUpdate = true;
+    }
+
+    this.fireGlowMesh.count = fireCount;
+    if (fireCount > 0) {
+      this.fireGlowMesh.instanceMatrix.needsUpdate = true;
+      if (this.fireGlowMesh.instanceColor) this.fireGlowMesh.instanceColor.needsUpdate = true;
     }
   }
 }

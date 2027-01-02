@@ -417,8 +417,18 @@ export interface ProjectileEntity {
   alive: boolean;
 }
 
+export type ParticleVisualKind =
+  | 'blood_drop'
+  | 'blood_mist'
+  | 'gib_chunk'
+  | 'spark'
+  | 'smoke'
+  | 'fire_core'
+  | 'energy';
+
 export interface Particle25D {
   active: boolean;
+  kind?: ParticleVisualKind;
   x: number;
   y: number;
   z: number;
@@ -426,6 +436,7 @@ export interface Particle25D {
   vy: number;
   vz: number;
   gravity: number;
+  drag?: number;
   size: number;
   color: number;
   fullBright: boolean;

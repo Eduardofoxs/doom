@@ -1,16 +1,31 @@
 # ENGINE_INTERFACES.md
-Contrato mínimo para reemplazar `src/engine/raycaster.ts` por un renderizador Three.js.
+Contrato del motor 3D WebGL (`src/engine/threeRenderer.ts` + `src/engine/viewmodel3d.ts`) y compatibilidad con `src/engine/raycaster.ts`.
 
-## 0. Contrato de `Raycaster` (`src/engine/raycaster.ts`)
+## 0. Contrato de `ThreeRenderer` y `Viewmodel3DRenderer` (Fases 3D-1 y 3D-2)
 ```ts
+// src/engine/threeRenderer.ts
+applyGraphicsSettings(settings: ControlSettings): void
+setAutoResolutionScale(scale: number): void
 resize(width: number, height: number): void
-getWidth(): number; getHeight(): number; getContext(): CanvasRenderingContext2D
+getWidth(): number; getHeight(): number; getRenderWidth(): number; getRenderHeight(): number
 render(
   world: World, player: PlayerState, elapsedSeconds: number,
   billboards?: readonly BillboardSprite[], particles?: readonly Particle25D[],
   dynamicLights?: readonly DynamicLight[], ambientLightBias?: number,
-  flashlightPower?: number, hasActiveParticles?: boolean
+  flashlightPower?: number, hasActiveParticles?: boolean,
+  projectiles?: readonly ProjectileEntity[], weaponState?: WeaponRuntimeState, dt?: number
 ): void
+
+// src/engine/viewmodel3d.ts (renderizado tras webgl.clearDepth() sin canvas 2D puente)
+class Viewmodel3DRenderer {
+  applyGraphicsSettings(settings: ControlSettings): void;
+  resize(width: number, height: number): void;
+  render(
+    webgl: THREE.WebGLRenderer, dt: number, elapsedSeconds: number,
+    player: PlayerState, weaponState: WeaponRuntimeState, lightEnv: ViewmodelLightEnv
+  ): void;
+  dispose(): void;
+}
 ```
 
 ## 1. Mundo, Grilla, Puertas, Luces y Texturas (`src/types/index.ts`, `src/engine/world.ts`)
@@ -106,15 +121,16 @@ class CombatManager {
   weaponState: WeaponRuntimeState; readonly particles: ParticleSystem25D;
   readonly screenFx: ScreenFxState; bossHudInfo: BossHudInfo; activeFloorHazard: 'lava' | 'acid' | null;
   getBillboards(): readonly BillboardSprite[]; getDynamicLights(): readonly DynamicLight[];
-  getBarrels(): readonly BarrelEntity[];
+  getBarrels(): readonly BarrelEntity[]; getProjectiles(): readonly ProjectileEntity[];
   refreshCinematicRenderQueues(elapsedSeconds: number, includeEnemies: boolean): void;
   stageBossCinematicAftermath(world: World): void;
 }
-interface Particle25D { active: boolean; x: number; y: number; z: number; size: number; color: number; fullBright: boolean; life: number; maxLife: number }
+type ParticleVisualKind = 'blood_drop' | 'blood_mist' | 'gib_chunk' | 'spark' | 'smoke' | 'fire_core' | 'energy'
+interface Particle25D { active: boolean; kind?: ParticleVisualKind; x: number; y: number; z: number; vx: number; vy: number; vz: number; gravity: number; drag?: number; size: number; color: number; fullBright: boolean; life: number; maxLife: number }
 class ParticleSystem25D { readonly pool: Particle25D[]; getActiveCount(): number }
 ```
 
 ## 5. GameLoop y Cinemática del Nivel 4 (`src/engine/gameLoop.ts`, `src/story/bossCinematic.ts`)
-- **Canvas**: `GameLoop` recibe `canvas: HTMLCanvasElement` y `raycaster: Raycaster`; `applyViewportResolution()` llama `raycaster.resize(w, h)` preservando aspect ratio (`high=540`, `retro=380`, `performance=260`, `auto=400*autoScale`, tope `1280`).
-- **Frame normal**: `combat.update(...)` → `raycaster.render(world, player.state, elapsedSeconds, combat.getBillboards(), combat.particles.pool, combat.getDynamicLights(), combat.bossHudInfo.ambientBias, combat.screenFx.flashlightPower, combat.particles.getActiveCount() > 0)` → si `switchOffset < 0.99`, `weaponRenderer.render(raycaster.getContext(), w, h, player.state, combat.weaponState, elapsedSeconds)`.
-- **Cinemática Nivel 4**: `BossCinematicDirector` monta su overlay DOM (`stageCanvas`, `visorFxCanvas`, barras letterbox, radio/subtítulos) sobre `canvas.parentElement ?? document.body`. Si `bossCinematic.isActive()`, `GameLoop` llama `combat.refreshCinematicRenderQueues(elapsedSeconds, !bossCinematic.shouldHide3dBossAndEnemies())`, fija `weaponState.switchOffset = bossCinematic.getWeaponSwitchOffset()` y ejecuta `raycaster.render(...)` con `bossCinematic.getAmbientBias()` y `bossCinematic.getFlashlightPower()`.
+- **Canvas WebGL único**: `GameLoop` recibe `canvas: HTMLCanvasElement` y `renderer: ThreeRenderer` (sin canvas 2D puente para el arma); `applyViewportResolution()` ajusta `renderer.resize(cssW, cssH)` y `PixelRatio` adaptativo.
+- **Frame normal**: `combat.update(...)` → `renderer.render(world, player.state, elapsedSeconds, combat.getBillboards(), combat.particles.pool, combat.getDynamicLights(), combat.bossHudInfo.ambientBias, combat.screenFx.flashlightPower, combat.particles.getActiveCount() > 0, combat.getProjectiles(), combat.weaponState, dt)` (que limpia el depth buffer tras la escena principal y dibuja las manos y el arma 3D si `switchOffset < 0.99`).
+- **Cinemática Nivel 4**: `BossCinematicDirector` monta su overlay DOM (`stageCanvas`, `visorFxCanvas`, barras letterbox, radio/subtítulos) sobre `canvas.parentElement ?? document.body`. Si `bossCinematic.isActive()`, `GameLoop` llama `combat.refreshCinematicRenderQueues(elapsedSeconds, !bossCinematic.shouldHide3dBossAndEnemies())`, fija `weaponState.switchOffset = bossCinematic.getWeaponSwitchOffset()` (ocultando limpiamente el viewmodel 3D) y ejecuta `renderer.render(...)` con `bossCinematic.getAmbientBias()` y `bossCinematic.getFlashlightPower()`.

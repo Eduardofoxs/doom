@@ -259,6 +259,10 @@ export class CombatManager {
     return this.barrels;
   }
 
+  getProjectiles(): readonly ProjectileEntity[] {
+    return this.projectiles;
+  }
+
   /** Connects shared Developer Mode flags (default all false -> 100% standard gameplay) */
   setDevFlags(flags: DevFlags): void {
     this.devFlags = flags;
@@ -2479,74 +2483,50 @@ export class CombatManager {
 
     for (let i = 0; i < this.barrels.length; i++) {
       const b = this.barrels[i];
-      if (b.status === 'destroyed') continue;
+      if (b.status === 'destroyed' || b.status === 'exploding') continue;
 
-      if (b.status === 'exploding') {
-        const stage = Math.min(3, Math.floor((b.timer / 0.44) * 4));
-        const expSprite = (SpriteId.BARREL_EXP_0 + stage) as SpriteId;
-        this.emitBillboard(
-          b.x,
-          b.y,
-          b.z + 0.02,
-          1.05 + stage * 0.14,
-          expSprite,
-          true,
-          'none'
-        );
-      } else {
-        this.emitBillboard(
-          b.x,
-          b.y,
-          b.z,
-          0.78,
-          idleBarrelSprite,
-          false,
-          b.hitFlashTimer > 0 || b.status === 'detonating' ? 'white' : 'none'
-        );
-      }
+      this.emitBillboard(
+        b.x,
+        b.y,
+        b.z,
+        0.78,
+        idleBarrelSprite,
+        false,
+        b.hitFlashTimer > 0 || b.status === 'detonating' ? 'white' : 'none'
+      );
     }
 
     if (includeEnemies) {
       this.enemies.appendRenderEntities(this.emitBillboard, this.emitLight);
     }
 
+    // Active projectiles are rendered as true 3D volumetric geometries by ThreeRenderer;
+    // only emit their dynamic world lights here (avoiding legacy 2D projectile billboards).
     for (let i = 0; i < this.projectiles.length; i++) {
       const pr = this.projectiles[i];
       if (!pr.alive) continue;
 
-      let spriteId = SpriteId.PROJ_PLASMA;
-      let scale = 0.42;
       let lightRad = 4.2;
       let lightInt = 7;
 
       switch (pr.kind) {
         case 'bfg':
-          spriteId = SpriteId.PROJ_BFG;
-          scale = 0.74;
           lightRad = 8.8;
           lightInt = 14;
           break;
         case 'imp_fireball':
-          spriteId = SpriteId.PROJ_IMP_FIREBALL;
-          scale = 0.46;
           lightRad = 4.5;
           lightInt = 8;
           break;
         case 'spectre_orb':
-          spriteId = SpriteId.PROJ_SPECTRE_ORB;
-          scale = 0.5;
           lightRad = 4.8;
           lightInt = 9;
           break;
         case 'hell_bolt':
-          spriteId = SpriteId.PROJ_HELL_BOLT;
-          scale = 0.52;
           lightRad = 5.2;
           lightInt = 10;
           break;
         case 'boss_orb':
-          spriteId = SpriteId.PROJ_BOSS_ORB;
-          scale = 0.66;
           lightRad = 6.8;
           lightInt = 13;
           break;
@@ -2554,16 +2534,6 @@ export class CombatManager {
           break;
       }
 
-      const projFloorZ = this.sampleMapFloorZ(pr.x, pr.y);
-      this.emitBillboard(
-        pr.x,
-        pr.y,
-        Math.max(projFloorZ - scale * 0.35, pr.z - scale * 0.5),
-        scale,
-        spriteId,
-        true,
-        'none'
-      );
       this.emitLight(pr.x, pr.y, lightRad, lightInt);
     }
 
