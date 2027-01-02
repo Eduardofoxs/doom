@@ -29,6 +29,12 @@ import {
   TOTAL_SPRITE_COUNT,
   WeaponRuntimeState
 } from '../types';
+import {
+  EntityModels3D,
+  EntityRender3DSource,
+  EntityWorldLightSampler
+} from './entityModels3d';
+import { GlbModelRegistry } from './glbModelRegistry';
 import { Viewmodel3DRenderer, ViewmodelLightEnv } from './viewmodel3d';
 import { World } from './world';
 
@@ -1094,6 +1100,8 @@ export class ThreeRenderer {
   private readonly strobeRedTint = new THREE.Color(0x961c1a);
   private readonly flickerLut = new Float32Array(8);
   private readonly alarmPulseLut = new Float32Array(4);
+  private readonly entityModels3d: EntityModels3D;
+  private readonly entityLightSampler: EntityWorldLightSampler;
 
   constructor(
     canvas: HTMLCanvasElement,
@@ -1296,7 +1304,38 @@ export class ThreeRenderer {
     this.lightTubeMesh.frustumCulled = false;
     this.scene.add(this.lightTubeMesh);
 
-    // 12. Depth-Isolated 3D First-Person Weapon & Tactical Hands Viewmodel
+    // 12. Articulated 3D Enemies, Fallen Marines, Barrels & Pickups (Phase 3D-3)
+    this.entityModels3d = new EntityModels3D(
+      this.scene,
+      this.maxAnisotropy,
+      this.isMobile,
+      initialSettings
+    );
+    this.entityLightSampler = {
+      sampleVisualFloorOffset: (map, wx, wz) => this.sampleVisualFloorOffset(map, wx, wz),
+      sampleSectorTint: (map, cellX, cellY, cellIdx, ambientBias, out) => {
+        const fx = map.lightFxGrid[cellIdx];
+        let rawLight = map.lightGrid[cellIdx] + ambientBias * 0.35;
+        if (fx === LightFxKind.FLICKER) {
+          const flSeed = this.computeFlickerSeed(cellX, cellY);
+          rawLight += (this.flickerLut[flSeed] - 0.65) * 11;
+        }
+        const lum = Math.max(0.14, this.computeSectorBaseLum(rawLight));
+        if (fx === LightFxKind.EMERGENCY_RED) {
+          const emSeed = this.computeEmergencySeed(cellX, cellY);
+          const p = this.alarmPulseLut[emSeed];
+          out.r = Math.min(1.22, lum * (0.85 + p * 0.55));
+          out.g = lum * (0.76 - p * 0.26);
+          out.b = lum * (0.76 - p * 0.26);
+        } else {
+          out.r = lum;
+          out.g = lum;
+          out.b = lum;
+        }
+      }
+    };
+
+    // 13. Depth-Isolated 3D First-Person Weapon & Tactical Hands Viewmodel
     this.viewmodel = new Viewmodel3DRenderer(this.maxAnisotropy, initialSettings);
     this.vmLightEnv = {
       sectorLum: 0.5,
@@ -1339,6 +1378,7 @@ export class ThreeRenderer {
     this.particleDensity = settings.particleDensity;
 
     this.viewmodel.applyGraphicsSettings(settings);
+    this.entityModels3d.applyGraphicsSettings(settings);
 
     if (
       prevMatQuality !== this.materialQuality ||
@@ -1401,6 +1441,11 @@ export class ThreeRenderer {
     return this.renderHeight;
   }
 
+  /** Exposes the optional `.glb / .gltf` model registry for external asset overrides */
+  getGlbModelRegistry(): GlbModelRegistry {
+    return this.entityModels3d.glbRegistry;
+  }
+
   render(
     world: World,
     player: PlayerState,
@@ -1413,7 +1458,8 @@ export class ThreeRenderer {
     hasActiveParticles = true,
     projectiles: readonly ProjectileEntity[] = [],
     weaponState?: WeaponRuntimeState,
-    dt = 0.016
+    dt = 0.016,
+    entities3d?: EntityRender3DSource
   ): void {
     const map = world.map;
     const doors = world.getAllDoors();
@@ -1501,11 +1547,30 @@ export class ThreeRenderer {
       projectiles,
       dynamicLights,
       ambientLightBias,
-      flashlightPower
+      flashlightPower,
+      entities3d
     );
 
-    // 7. Update 3D Billboards (Enemies, Pickups, Intact Barrels, Horror Corpses)
-    this.updateBillboards(map, player, viewAngle, billboards, ambientLightBias);
+    // 7. Update Articulated 3D Entities (Enemies, Overlord Malakor, Fallen Marines, Barrels & Pickups)
+    //    without duplicating legacy 2D billboards
+    if (entities3d) {
+      for (let i = 0; i < this.activeBillboardCount; i++) {
+        this.billboardPool[i].mesh.visible = false;
+      }
+      this.activeBillboardCount = 0;
+      this.entityModels3d.update(
+        map,
+        player,
+        elapsedSeconds,
+        dt,
+        ambientLightBias,
+        entities3d,
+        this.entityLightSampler
+      );
+    } else {
+      this.entityModels3d.hideAll();
+      this.updateBillboards(map, player, viewAngle, billboards, ambientLightBias);
+    }
 
     // 8. Update Volumetric 3D Projectiles (Fireballs, Plasma, Spectre/Hell/Boss Orbs, BFG-X)
     this.updateProjectiles3D(elapsedSeconds, player, projectiles);
@@ -1545,6 +1610,7 @@ export class ThreeRenderer {
 
   dispose(): void {
     this.disposeCurrentLevelGeometries();
+    this.entityModels3d.dispose();
     this.viewmodel.dispose();
 
     for (let i = 0; i < this.billboardPool.length; i++) {
@@ -4646,7 +4712,8 @@ export class ThreeRenderer {
     projectiles: readonly ProjectileEntity[],
     dynamicLights: readonly DynamicLight[],
     ambientLightBias: number,
-    flashlightPower: number
+    flashlightPower: number,
+    entities3d?: EntityRender3DSource
   ): void {
     // 1. Ambient & Fog modulation (supports Level 4 Boss Cinematic Blackout/Strobe & Phase 3 Fury)
     const biasFactor = Math.max(0.02, Math.min(2.1, 1.0 + ambientLightBias / 17.5));
@@ -4765,7 +4832,84 @@ export class ThreeRenderer {
         break;
       }
 
-      if (!matchedProj) {
+      if (!matchedProj && entities3d) {
+        let matchedEntity = false;
+
+        // Match 3D flickering Marine visors & Mateo's aftermath visor
+        for (let mIdx = 0; mIdx < entities3d.props.length; mIdx++) {
+          const mp = entities3d.props[mIdx];
+          if (mp.kind !== 'marine_flicker' && !mp.isMateoAftermath) continue;
+          const mdx = mp.x - dl.x;
+          const mdy = mp.y - dl.y;
+          if (mdx * mdx + mdy * mdy <= 0.25) {
+            lr = 0.42;
+            lg = 0.78;
+            lb = 1.0;
+            ly = mp.z + 0.14;
+            matchedEntity = true;
+            break;
+          }
+        }
+
+        // Match 3D security keycards (blue / yellow / red discreet light)
+        if (!matchedEntity) {
+          for (let kIdx = 0; kIdx < entities3d.pickups.length; kIdx++) {
+            const pk = entities3d.pickups[kIdx];
+            if (pk.collected || !pk.kind.startsWith('key_')) continue;
+            const kdx = pk.x - dl.x;
+            const kdy = pk.y - dl.y;
+            if (kdx * kdx + kdy * kdy <= 0.16) {
+              ly = pk.baseZ + 0.22;
+              if (pk.kind === 'key_blue') {
+                lr = 0.22;
+                lg = 0.56;
+                lb = 1.0;
+              } else if (pk.kind === 'key_yellow') {
+                lr = 1.0;
+                lg = 0.74;
+                lb = 0.18;
+              } else {
+                lr = 1.0;
+                lg = 0.2;
+                lb = 0.22;
+              }
+              matchedEntity = true;
+              break;
+            }
+          }
+        }
+
+        // Match 3D enemy attack windups (Imp fire, Spectre crimson-violet, Hellknight ember, Malakor abyssal crimson)
+        if (!matchedEntity && entities3d.showEnemies) {
+          for (let eIdx = 0; eIdx < entities3d.enemies.length; eIdx++) {
+            const en = entities3d.enemies[eIdx];
+            if (en.aiState !== 'ATTACK') continue;
+            const edx = en.x - dl.x;
+            const edy = en.y - dl.y;
+            if (edx * edx + edy * edy <= 0.25) {
+              ly = en.zOffset + (en.isBoss ? 0.95 : 0.48);
+              if (en.archetype === 'spectre') {
+                lr = 0.85;
+                lg = 0.18;
+                lb = 0.52;
+              } else if (en.isBoss) {
+                lr = 1.0;
+                lg = 0.16;
+                lb = 0.18;
+              } else if (en.archetype === 'hellknight') {
+                lr = 1.0;
+                lg = 0.42;
+                lb = 0.12;
+              } else {
+                lr = 1.0;
+                lg = 0.38;
+                lb = 0.1;
+              }
+              break;
+            }
+          }
+        }
+      } else if (!matchedProj) {
         for (let bIdx = 0; bIdx < billboards.length; bIdx++) {
           const b = billboards[bIdx];
           if (

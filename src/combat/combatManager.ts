@@ -16,6 +16,7 @@ import {
   DifficultyProfile,
   DynamicLight,
   EnemyEntity,
+  HorrorPropEntity,
   HorrorPropKind,
   InputSnapshot,
   LevelMap,
@@ -82,7 +83,8 @@ export class CombatManager {
   private readonly barrels: BarrelEntity[] = [];
   private readonly projectiles: ProjectileEntity[] = [];
   private readonly transientLights: TransientPointLight[] = [];
-  private mapProps: { x: number; y: number; z: number; kind: HorrorPropKind }[] = [];
+  private mapProps: HorrorPropEntity[] = [];
+  private nextPropId = 1;
 
   private readonly frameBillboards: BillboardSprite[] = [];
   private readonly frameLights: DynamicLight[] = [];
@@ -201,12 +203,15 @@ export class CombatManager {
     this.screenFx.ouchTimer = 0;
     this.screenFx.flashlightPower = 1.0;
     this.screenFx.visorDrops.length = 0;
+    this.nextPropId = 1;
     this.mapProps = map.props
-      ? map.props.map((mp) => ({
+      ? map.props.map((mp, idx) => ({
+          id: this.nextPropId++,
           x: mp.x,
           y: mp.y,
           z: this.sampleMapFloorZ(mp.x, mp.y),
-          kind: mp.kind
+          kind: mp.kind,
+          angle: (idx * 2.39996 + mp.x * 1.17 + mp.y * 0.83) % (Math.PI * 2)
         }))
       : [];
 
@@ -259,6 +264,14 @@ export class CombatManager {
     return this.barrels;
   }
 
+  getPickups(): readonly PickupEntity[] {
+    return this.pickups;
+  }
+
+  getMapProps(): readonly HorrorPropEntity[] {
+    return this.mapProps;
+  }
+
   getProjectiles(): readonly ProjectileEntity[] {
     return this.projectiles;
   }
@@ -305,10 +318,42 @@ export class CombatManager {
     const goreZ = world.getFloorHeight(goreX, goreY);
 
     this.mapProps.push(
-      { x: goreX, y: goreY, z: goreZ, kind: 'blood_pool' },
-      { x: goreX - 0.34, y: goreY + 0.14, z: goreZ, kind: 'gib_pile' },
-      { x: goreX + 0.32, y: goreY + 0.2, z: goreZ, kind: 'gib_pile' },
-      { x: goreX - 0.52, y: goreY - 0.18, z: goreZ, kind: 'marine_gear' }
+      {
+        id: this.nextPropId++,
+        x: goreX,
+        y: goreY,
+        z: goreZ,
+        kind: 'blood_pool',
+        angle: 0.42,
+        isMateoAftermath: true
+      },
+      {
+        id: this.nextPropId++,
+        x: goreX - 0.34,
+        y: goreY + 0.14,
+        z: goreZ,
+        kind: 'gib_pile',
+        angle: 1.85,
+        isMateoAftermath: true
+      },
+      {
+        id: this.nextPropId++,
+        x: goreX + 0.32,
+        y: goreY + 0.2,
+        z: goreZ,
+        kind: 'gib_pile',
+        angle: -1.12,
+        isMateoAftermath: true
+      },
+      {
+        id: this.nextPropId++,
+        x: goreX - 0.22,
+        y: goreY - 0.14,
+        z: goreZ,
+        kind: 'marine_gear',
+        angle: -Math.PI * 0.42,
+        isMateoAftermath: true
+      }
     );
     this.particles.spawnGoreGibs(goreX, goreY, goreZ + 0.36, 'red', 24);
 
@@ -2446,6 +2491,14 @@ export class CombatManager {
         case 'marine_gear':
           spriteId = SpriteId.MARINE_GEAR_SCATTER;
           scale = 0.76;
+          if (mp.isMateoAftermath) {
+            const mateoSpark =
+              Math.sin(elapsedSeconds * 8.2 + i * 2.3) +
+              0.75 * Math.cos(elapsedSeconds * 21.4 + i * 1.9);
+            if (mateoSpark > 0.78) {
+              this.emitLight(mp.x, mp.y, 1.95, 2.9);
+            }
+          }
           break;
         case 'blood_pool':
           spriteId = SpriteId.GORE_BLOOD_POOL;
@@ -2463,8 +2516,12 @@ export class CombatManager {
     for (let i = 0; i < this.pickups.length; i++) {
       const p = this.pickups[i];
       if (p.collected) continue;
-      const isSpecial = p.kind.startsWith('weapon_') || p.kind.startsWith('key_');
+      const isKey = p.kind.startsWith('key_');
+      const isSpecial = p.kind.startsWith('weapon_') || isKey;
       const bob = Math.sin(elapsedSeconds * 3.4 + p.bobSeed) * 0.045 + 0.055;
+      if (isKey) {
+        this.emitLight(p.x, p.y, 2.1, 2.5);
+      }
       this.emitBillboard(
         p.x,
         p.y,
@@ -2484,6 +2541,9 @@ export class CombatManager {
     for (let i = 0; i < this.barrels.length; i++) {
       const b = this.barrels[i];
       if (b.status === 'destroyed' || b.status === 'exploding') continue;
+      if (b.status === 'detonating') {
+        this.emitLight(b.x, b.y, 3.8, 7.2);
+      }
 
       this.emitBillboard(
         b.x,

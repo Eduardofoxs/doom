@@ -354,6 +354,18 @@ export interface MapPropSpawn {
   kind: HorrorPropKind;
 }
 
+export interface HorrorPropEntity {
+  id: number;
+  x: number;
+  y: number;
+  z: number;
+  kind: HorrorPropKind;
+  /** Deterministic world-space orientation angle in radians */
+  angle: number;
+  /** True for Corporal Mateo Reyes's severed remains staged after the Level 4 Boss Intro Cinematic */
+  isMateoAftermath?: boolean;
+}
+
 export interface VisorBloodDrop {
   xPct: number;
   yPct: number;

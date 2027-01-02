@@ -25,6 +25,7 @@ import {
 } from '../types';
 import { DIFFICULTY_PROFILES, SavedCampaignState, SaveSystem } from '../ui/saveSystem';
 import { AutomapOverlay } from './automapRenderer';
+import { EntityRender3DSource } from './entityModels3d';
 import { Player } from './player';
 import { ThreeRenderer } from './threeRenderer';
 import { World } from './world';
@@ -86,6 +87,14 @@ export class GameLoop {
   private currentFps = 60;
   private smoothFrameMs = 16.6;
   private cooldownFrames = 0;
+  private entityRenderSource!: {
+    enemies: EnemyManager['enemies'];
+    showEnemies: boolean;
+    bossHudInfo: CombatManager['bossHudInfo'];
+    barrels: ReturnType<CombatManager['getBarrels']>;
+    pickups: ReturnType<CombatManager['getPickups']>;
+    props: ReturnType<CombatManager['getMapProps']>;
+  };
 
   constructor(
     canvas: HTMLCanvasElement,
@@ -111,6 +120,14 @@ export class GameLoop {
     this.input = input;
     this.sound = sound;
     this.callbacks = callbacks;
+    this.entityRenderSource = {
+      enemies: enemies.enemies,
+      showEnemies: true,
+      bossHudInfo: combat.bossHudInfo,
+      barrels: combat.getBarrels(),
+      pickups: combat.getPickups(),
+      props: combat.getMapProps()
+    };
     const initSettings = input.getSettings();
     this.resolutionMode = initSettings.resolutionScaleMode;
     this.difficulty = SaveSystem.getPreferredDifficulty();
@@ -600,7 +617,20 @@ export class GameLoop {
     this.input.updateSettings(merged);
   }
 
+  private syncEntityRenderSource(showEnemies: boolean): EntityRender3DSource {
+    const src = this.entityRenderSource;
+    src.enemies = this.enemies.enemies;
+    src.showEnemies = showEnemies;
+    src.bossHudInfo = this.combat.bossHudInfo;
+    src.barrels = this.combat.getBarrels();
+    src.pickups = this.combat.getPickups();
+    src.props = this.combat.getMapProps();
+    return src;
+  }
+
   private renderPausedPreviewFrame(): void {
+    const showEnemies =
+      !this.bossCinematic.isActive() || !this.bossCinematic.shouldHide3dBossAndEnemies();
     this.renderer.render(
       this.world,
       this.player.state,
@@ -613,7 +643,8 @@ export class GameLoop {
       this.combat.particles.getActiveCount() > 0,
       this.combat.getProjectiles(),
       this.combat.weaponState,
-      0
+      0,
+      this.syncEntityRenderSource(showEnemies)
     );
   }
 
@@ -699,7 +730,8 @@ export class GameLoop {
           this.combat.particles.getActiveCount() > 0,
           this.combat.getProjectiles(),
           this.combat.weaponState,
-          dt
+          dt,
+          this.syncEntityRenderSource(showEnemies)
         );
 
         this.callbacks.onFrameHudSync?.(null);
@@ -846,7 +878,7 @@ export class GameLoop {
       !this.combat.getDevFlags().godMode
     );
 
-    // 7. Render real-time 3D WebGL scene + volumetric projectiles/particles + 3D weapon viewmodel
+    // 7. Render real-time 3D WebGL scene + articulated 3D entities + volumetric projectiles/particles + 3D weapon viewmodel
     this.renderer.render(
       this.world,
       this.player.state,
@@ -859,7 +891,8 @@ export class GameLoop {
       this.combat.particles.getActiveCount() > 0,
       this.combat.getProjectiles(),
       this.combat.weaponState,
-      dt
+      dt,
+      this.syncEntityRenderSource(true)
     );
 
     // 9. Render Automap (if open) & sync HUD prompts/bars/portrait

@@ -1,20 +1,48 @@
 # ENGINE_INTERFACES.md
-Contrato del motor 3D WebGL (`src/engine/threeRenderer.ts` + `src/engine/viewmodel3d.ts`) y compatibilidad con `src/engine/raycaster.ts`.
+Contrato del motor 3D WebGL (`src/engine/threeRenderer.ts` + `src/engine/entityModels3d.ts` + `src/engine/glbModelRegistry.ts` + `src/engine/viewmodel3d.ts`) y compatibilidad con `src/engine/raycaster.ts`.
 
-## 0. Contrato de `ThreeRenderer` y `Viewmodel3DRenderer` (Fases 3D-1 y 3D-2)
+## 0. Contrato de `ThreeRenderer`, `EntityModels3D`, `GlbModelRegistry` y `Viewmodel3DRenderer` (Fases 3D-1, 3D-2 y 3D-3)
 ```ts
 // src/engine/threeRenderer.ts
 applyGraphicsSettings(settings: ControlSettings): void
 setAutoResolutionScale(scale: number): void
 resize(width: number, height: number): void
 getWidth(): number; getHeight(): number; getRenderWidth(): number; getRenderHeight(): number
+getGlbModelRegistry(): GlbModelRegistry
 render(
   world: World, player: PlayerState, elapsedSeconds: number,
   billboards?: readonly BillboardSprite[], particles?: readonly Particle25D[],
   dynamicLights?: readonly DynamicLight[], ambientLightBias?: number,
   flashlightPower?: number, hasActiveParticles?: boolean,
-  projectiles?: readonly ProjectileEntity[], weaponState?: WeaponRuntimeState, dt?: number
+  projectiles?: readonly ProjectileEntity[], weaponState?: WeaponRuntimeState, dt?: number,
+  entities3d?: EntityRender3DSource
 ): void
+
+// src/engine/entityModels3d.ts (rigs 3D articulados sin GC; suprime billboards 2D legados cuando está activo)
+interface EntityRender3DSource {
+  readonly enemies: readonly EnemyEntity[]; readonly showEnemies: boolean;
+  readonly bossHudInfo: BossHudInfo; readonly barrels: readonly BarrelEntity[];
+  readonly pickups: readonly PickupEntity[]; readonly props: readonly HorrorPropEntity[];
+}
+class EntityModels3D {
+  readonly glbRegistry: GlbModelRegistry;
+  applyGraphicsSettings(settings: ControlSettings): void;
+  hideAll(): void;
+  update(
+    map: LevelMap, player: PlayerState, elapsedSeconds: number, dt: number,
+    ambientLightBias: number, source: EntityRender3DSource, lightSampler: EntityWorldLightSampler
+  ): void;
+  dispose(): void;
+}
+
+// src/engine/glbModelRegistry.ts (reemplazo opcional .glb/.gltf en public/models/ + AnimationMixer)
+class GlbModelRegistry {
+  getVersion(): number; isEnabled(key: GlbModelKey): boolean; isReady(key: GlbModelKey): boolean;
+  setModelEnabled(key: GlbModelKey, enabled: boolean, customPath?: string): void;
+  tryCreateInstance(key: GlbModelKey, castShadows: boolean): GlbModelInstance | null;
+  updateEnemyInstanceAnimation(inst: GlbModelInstance, id: number, aiState: EnemyAiState, dt: number, speedScale?: number): void;
+  dispose(): void;
+}
 
 // src/engine/viewmodel3d.ts (renderizado tras webgl.clearDepth() sin canvas 2D puente)
 class Viewmodel3DRenderer {
@@ -109,6 +137,7 @@ interface BillboardSprite { x: number; y: number; zOffset: number; scale: number
 interface DynamicLight { x: number; y: number; radius: number; intensity: number }
 interface BarrelEntity { id: number; x: number; y: number; z: number; radius: number; hp: number; status: 'intact'|'detonating'|'exploding'|'destroyed'; timer: number; hitFlashTimer: number }
 interface PickupEntity { id: number; x: number; y: number; baseZ: number; kind: PickupKind; spriteId: SpriteId; collected: boolean; bobSeed: number; fromMap: boolean }
+interface HorrorPropEntity { id: number; x: number; y: number; z: number; kind: HorrorPropKind; angle: number; isMateoAftermath?: boolean }
 interface ProjectileEntity { id: number; kind: ProjectileKind; x: number; y: number; z: number; vx: number; vy: number; vz: number; radius: number; alive: boolean }
 interface WeaponRuntimeState {
   activeWeapon: WeaponId; pendingWeapon: WeaponId | null; switchPhase: 'ready'|'lowering'|'raising';
@@ -121,7 +150,8 @@ class CombatManager {
   weaponState: WeaponRuntimeState; readonly particles: ParticleSystem25D;
   readonly screenFx: ScreenFxState; bossHudInfo: BossHudInfo; activeFloorHazard: 'lava' | 'acid' | null;
   getBillboards(): readonly BillboardSprite[]; getDynamicLights(): readonly DynamicLight[];
-  getBarrels(): readonly BarrelEntity[]; getProjectiles(): readonly ProjectileEntity[];
+  getBarrels(): readonly BarrelEntity[]; getPickups(): readonly PickupEntity[];
+  getMapProps(): readonly HorrorPropEntity[]; getProjectiles(): readonly ProjectileEntity[];
   refreshCinematicRenderQueues(elapsedSeconds: number, includeEnemies: boolean): void;
   stageBossCinematicAftermath(world: World): void;
 }
@@ -132,5 +162,5 @@ class ParticleSystem25D { readonly pool: Particle25D[]; getActiveCount(): number
 
 ## 5. GameLoop y Cinemática del Nivel 4 (`src/engine/gameLoop.ts`, `src/story/bossCinematic.ts`)
 - **Canvas WebGL único**: `GameLoop` recibe `canvas: HTMLCanvasElement` y `renderer: ThreeRenderer` (sin canvas 2D puente para el arma); `applyViewportResolution()` ajusta `renderer.resize(cssW, cssH)` y `PixelRatio` adaptativo.
-- **Frame normal**: `combat.update(...)` → `renderer.render(world, player.state, elapsedSeconds, combat.getBillboards(), combat.particles.pool, combat.getDynamicLights(), combat.bossHudInfo.ambientBias, combat.screenFx.flashlightPower, combat.particles.getActiveCount() > 0, combat.getProjectiles(), combat.weaponState, dt)` (que limpia el depth buffer tras la escena principal y dibuja las manos y el arma 3D si `switchOffset < 0.99`).
-- **Cinemática Nivel 4**: `BossCinematicDirector` monta su overlay DOM (`stageCanvas`, `visorFxCanvas`, barras letterbox, radio/subtítulos) sobre `canvas.parentElement ?? document.body`. Si `bossCinematic.isActive()`, `GameLoop` llama `combat.refreshCinematicRenderQueues(elapsedSeconds, !bossCinematic.shouldHide3dBossAndEnemies())`, fija `weaponState.switchOffset = bossCinematic.getWeaponSwitchOffset()` (ocultando limpiamente el viewmodel 3D) y ejecuta `renderer.render(...)` con `bossCinematic.getAmbientBias()` y `bossCinematic.getFlashlightPower()`.
+- **Frame normal**: `combat.update(...)` → `renderer.render(world, player.state, elapsedSeconds, combat.getBillboards(), combat.particles.pool, combat.getDynamicLights(), combat.bossHudInfo.ambientBias, combat.screenFx.flashlightPower, combat.particles.getActiveCount() > 0, combat.getProjectiles(), combat.weaponState, dt, syncEntityRenderSource(true))` (renderiza enemigos, jefe, cadáveres, barriles y pickups en 3D articulado suprimiendo los billboards 2D legados, limpia el depth buffer tras la escena principal y dibuja las manos y el arma 3D si `switchOffset < 0.99`).
+- **Cinemática Nivel 4**: `BossCinematicDirector` monta su overlay DOM (`stageCanvas`, `visorFxCanvas`, barras letterbox, radio/subtítulos) sobre `canvas.parentElement ?? document.body`. Si `bossCinematic.isActive()`, `GameLoop` calcula `showEnemies = !bossCinematic.shouldHide3dBossAndEnemies()`, llama `combat.refreshCinematicRenderQueues(elapsedSeconds, showEnemies)`, fija `weaponState.switchOffset = bossCinematic.getWeaponSwitchOffset()` (ocultando limpiamente el viewmodel 3D) y ejecuta `renderer.render(..., syncEntityRenderSource(showEnemies))` con `bossCinematic.getAmbientBias()` y `bossCinematic.getFlashlightPower()`.
